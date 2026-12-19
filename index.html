@@ -61,7 +61,82 @@ footer{font-size:12px;color:var(--muted);line-height:1.45;text-align:center}foot
 //# sourceMappingURL=peerjs.min.js.map
 
 </script><style>.brand.game-brand{width:88px;height:53px;display:flex;align-items:center;justify-content:center;gap:4px;padding:4px;background:linear-gradient(145deg,#392d19,#15191d);border:1px solid #aa874b;border-radius:12px;box-shadow:0 3px 8px #0005}.gb-domino{width:19px;height:40px;background:linear-gradient(100deg,#fff8e6,#d4bd90);border:1px solid #a68e60;border-radius:4px;box-shadow:1px 2px 3px #0008;transform:rotate(-8deg);display:grid;grid-template-rows:1fr 1fr}.gb-six{display:grid;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(3,1fr);place-items:center;padding:2px}.gb-six:first-child{border-bottom:1px solid #8a7959}.gb-six i,.gb-die i{width:3.3px;height:3.3px;border-radius:50%;background:#151919;display:block}.gb-joker{height:39px;width:25px;border:1px solid #d6bd8b;box-shadow:1px 2px 3px #0008;border-radius:4px;background:#fff2d6;color:#ae2634;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:1px 3px;transform:rotate(5deg);line-height:1}.gb-joker small{font-size:5px;align-self:start;font-weight:900}.gb-joker small:last-child{transform:rotate(180deg);align-self:end}.gb-joker b{font-size:15px;color:#7a2c46}.gb-dice{width:22px;height:40px;position:relative}.gb-die{position:absolute;width:18px;height:18px;border:1px solid #cbbb99;border-radius:4px;background:linear-gradient(135deg,#fff9e8,#e0cfab);box-shadow:1px 2px 3px #0008;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);place-items:center;padding:2px}.gb-five{top:3px;left:1px;transform:rotate(12deg)}.gb-three{bottom:2px;right:-1px;transform:rotate(-10deg)}.gb-five i:nth-child(1){grid-area:1/1}.gb-five i:nth-child(2){grid-area:1/3}.gb-five i:nth-child(3){grid-area:2/2}.gb-five i:nth-child(4){grid-area:3/1}.gb-five i:nth-child(5){grid-area:3/3}.gb-three i:nth-child(1){grid-area:1/1}.gb-three i:nth-child(2){grid-area:2/2}.gb-three i:nth-child(3){grid-area:3/3}
-#pokerRoot .pk-card{position:relative;display:block;width:clamp(44px,14vw,67px);height:clamp(64px,21vw,94px);background:linear-gradient(130deg,#fffdf6 0%,#fdf9ea 50%,#e6dcc5 100%)!important;border:1px solid #d4c7a6!important;border-radius:6px!important;padding:0!important;box-shadow:0 2px 0 #b8a98b,1px 4px 5px #0005!important;overflow:hidden}.pk-card .pk-corner{position:absolute;top:3px;left:4px;display:flex;flex-direction:column;align-items:center;line-height:.86;font-size:12px;font-family:Georgia,serif;font-weight:800}.pk-card .pk-corner.bottom{top:auto;left:auto;bottom:3px;right:4px;transform:rotate(180deg)}.pk-card .pk-corner .sm-suit{font-size:10px;line-height:1}.pk-card .pk-pip-area{position:absolute;inset:15px 10px 15px;display:block}.pk-card .pk-pip-symbol{position:absolute;font-family:Georgia,serif;transform:translate(-50%,-50%);font-size:clamp(13px,3vw,20px);line-height:1}.pk-card .pk-pip-symbol.ace{font-size:clamp(24px,6vw,35px)}.pk-card .pk-court{position:absolute;inset:14px 9px;border:1px solid currentColor;border-radius:2px;background:linear-gradient(145deg,#eacb85,#fbf3d9 47%,#d1b480);display:grid;place-items:center;overflow:hidden;font-family:Georgia,serif;color:#3e4453}.pk-card.red .pk-court{color:#ad3345}.pk-court .court-top,.pk-court .court-bottom{font-size:19px;line-height:1}.pk-court .court-bottom{transform:rotate(180deg)}#pokerRoot .pk-card.back{background:repeating-linear-gradient(45deg,#244561 0 3px,#c6aa68 3px 4px,#244561 4px 7px)!important;border:4px solid #f5ecd7!important}</style></head>
+#pokerRoot .pk-card{position:relative;display:block;width:clamp(44px,14vw,67px);height:clamp(64px,21vw,94px);background:linear-gradient(130deg,#fffdf6 0%,#fdf9ea 50%,#e6dcc5 100%)!important;border:1px solid #d4c7a6!important;border-radius:6px!important;padding:0!important;box-shadow:0 2px 0 #b8a98b,1px 4px 5px #0005!important;overflow:hidden}.pk-card .pk-corner{position:absolute;top:3px;left:4px;display:flex;flex-direction:column;align-items:center;line-height:.86;font-size:12px;font-family:Georgia,serif;font-weight:800}.pk-card .pk-corner.bottom{top:auto;left:auto;bottom:3px;right:4px;transform:rotate(180deg)}.pk-card .pk-corner .sm-suit{font-size:10px;line-height:1}.pk-card .pk-pip-area{position:absolute;inset:15px 10px 15px;display:block}.pk-card .pk-pip-symbol{position:absolute;font-family:Georgia,serif;transform:translate(-50%,-50%);font-size:clamp(13px,3vw,20px);line-height:1}.pk-card .pk-pip-symbol.ace{font-size:clamp(24px,6vw,35px)}.pk-card .pk-court{position:absolute;inset:14px 9px;border:1px solid currentColor;border-radius:2px;background:linear-gradient(145deg,#eacb85,#fbf3d9 47%,#d1b480);display:grid;place-items:center;overflow:hidden;font-family:Georgia,serif;color:#3e4453}.pk-card.red .pk-court{color:#ad3345}.pk-court .court-top,.pk-court .court-bottom{font-size:19px;line-height:1}.pk-court .court-bottom{transform:rotate(180deg)}#pokerRoot .pk-card.back{background:repeating-linear-gradient(45deg,#244561 0 3px,#c6aa68 3px 4px,#244561 4px 7px)!important;border:4px solid #f5ecd7!important}</style><script id="tmnz-analytics-v18">
+(function () {
+  'use strict';
+  const id = 'G-G0G6LQNJZ1';
+  const key = 'tmnz_ga4_consent_v1';
+  const disabled = 'ga-disable-' + id;
+  const eligible = () => !location.hash && (!location.search || /^\?v=\d+$/.test(location.search)) && (location.pathname === '/' || location.pathname === '/index.html');
+  if (!eligible() || location.protocol !== 'https:') return;
+  let choice = null, started = false, panel = null;
+  try { choice = localStorage.getItem(key); } catch (_) {}
+  window[disabled] = choice !== 'yes';
+  function remember(value) { choice = value; try { localStorage.setItem(key, value); } catch (_) {} }
+  function begin() {
+    if (choice !== 'yes' || !eligible()) return;
+    window[disabled] = false;
+    if (started) {
+      (function(){window.dataLayer.push(arguments);})('consent','update',{analytics_storage:'granted',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'});
+      return;
+    }
+    started = true;
+    window.dataLayer = window.dataLayer || [];
+    function tag() { window.dataLayer.push(arguments); }
+    tag('consent','default',{analytics_storage:'granted',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'});
+    tag('js', new Date());
+    const publicUrl = location.origin + '/';
+    const safe = {page_title:'TMNZ MESSENGER V18 GOLD',page_location:publicUrl,page_referrer:'',allow_google_signals:false,allow_ad_personalization_signals:false};
+    tag('set', safe);
+    tag('config',id,Object.assign({send_page_view:false},safe));
+    tag('event','page_view',{page_title:safe.page_title,page_location:publicUrl,page_referrer:''});
+    const js = document.createElement('script');
+    js.async = true; js.referrerPolicy = 'no-referrer';
+    js.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(id);
+    document.head.appendChild(js);
+  }
+  function stop() {
+    window[disabled] = true;
+    if (started && window.dataLayer) {
+      (function(){window.dataLayer.push(arguments);})('consent','update',{analytics_storage:'denied',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'});
+    }
+    try {
+      document.cookie.split(';').map(x=>x.split('=')[0].trim()).filter(x=>x==='_ga'||x.indexOf('_ga_')===0).forEach(x=>{
+        document.cookie=x+'=; Max-Age=0; path=/; SameSite=Lax';
+        document.cookie=x+'=; Max-Age=0; path=/; domain='+location.hostname+'; SameSite=Lax';
+      });
+    } catch (_) {}
+  }
+  function ui() {
+    const settings = document.createElement('button');
+    settings.type='button'; settings.textContent='Privacidad · estadísticas';
+    settings.style.cssText='display:block;width:auto;margin:8px auto;padding:5px 10px;font-size:12px;opacity:.8;';
+    (document.querySelector('main') || document.body).appendChild(settings);
+    function close(){if(panel){panel.remove();panel=null;}}
+    function open() {
+      if(panel) return;
+      panel=document.createElement('aside');
+      panel.setAttribute('role','region'); panel.setAttribute('aria-label','Preferencias de estadísticas');
+      panel.style.cssText='position:fixed;z-index:2147483640;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));max-width:480px;margin:auto;padding:14px;background:#171b23;color:#f7f8fb;border:1px solid #8a743e;border-radius:12px;box-shadow:0 6px 24px #0009;font:14px system-ui;';
+      const t=document.createElement('div'); t.textContent='¿Permites estadísticas de visitas con Google Analytics? Es opcional. Puedes cambiar tu respuesta en Privacidad · estadísticas.';
+      panel.appendChild(t);
+      const actions=document.createElement('div'); actions.style.cssText='display:flex;gap:10px;margin-top:12px;';
+      for(const [label,value] of [['Rechazar','no'],['Aceptar','yes']]){
+        const b=document.createElement('button');b.type='button';b.textContent=label;b.style.cssText='flex:1;padding:9px;border-radius:8px;border:1px solid #8a743e;background:#292217;color:#ffdb83;font:inherit;';
+        b.addEventListener('click',()=>{remember(value);if(value==='yes')begin();else stop();close();});
+        actions.appendChild(b);
+      }
+      panel.appendChild(actions);document.body.appendChild(panel);
+    }
+    settings.addEventListener('click',open);
+    if(choice!=='yes'&&choice!=='no')open();
+    else if(choice==='yes')begin();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ui,{once:true});else ui();
+  window.addEventListener('hashchange',()=>{if(!eligible())stop();});
+})();
+</script>
+</head>
 <body><main>
 <header><div class="brand game-brand" aria-hidden="true"><div class="gb-domino"><div class="gb-six"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="gb-six"><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="gb-joker"><small>JOKER</small><b>🃏</b><small>JOKER</small></div><div class="gb-dice"><div class="gb-die gb-five"><i></i><i></i><i></i><i></i><i></i></div><div class="gb-die gb-three"><i></i><i></i><i></i></div></div></div><div><h1>TMNZ GAME CALLER</h1><p>Cámara, llamadas, chat y juegos</p></div><button id="stop" hidden>Apagar</button></header>
 <nav class="mode-tabs" aria-label="Modo de aplicación"><button id="modeCamera" aria-pressed="true">Cámara y filtros</button><button id="modeCall" aria-pressed="false">Llamada y chat</button><button id="modeDomino" aria-pressed="false">Dominó</button><button id="modePoker" aria-pressed="false">Póker</button><button id="modeTurtle" aria-pressed="false">La Tortuga</button><button id="modeBlackjack" aria-pressed="false">Blackjack</button><button id="modeMessenger" aria-pressed="false">Messenger · Mosca TMNZ</button></nav>
