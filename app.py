@@ -1,4 +1,4 @@
-"""TMNZ Messenger V15 — same-origin WSGI web app with persistent private inbox."""
+"""TMNZ Messenger V20 — same-origin WSGI web app with persistent private inbox."""
 import os, json, re, secrets, time, hashlib, hmac, sqlite3, threading, base64
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -53,6 +53,7 @@ def init():
                 'CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS contacts (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,friend))',
                 f'CREATE TABLE IF NOT EXISTS messages (id {auto}, sender BIGINT NOT NULL REFERENCES users(id), recipient BIGINT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, body TEXT NOT NULL, created BIGINT NOT NULL, read_at BIGINT)',
+                'CREATE TABLE IF NOT EXISTS chat_clears (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, upto BIGINT NOT NULL, PRIMARY KEY(owner,friend))',
                 'CREATE INDEX IF NOT EXISTS message_sender ON messages(sender,recipient,id)',
                 'CREATE INDEX IF NOT EXISTS message_recipient ON messages(recipient,sender,id)',
                 'CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires)',
@@ -231,25 +232,35 @@ def api(env,path,method):
             return {'contact':peer},[]
         if path=='/api/contacts' and method=='GET':
             rows=db.all('''SELECT u.username,u.name,
-             (SELECT COUNT(*) FROM messages m WHERE m.sender=u.id AND m.recipient=? AND m.read_at IS NULL) AS unread,
+             (SELECT COUNT(*) FROM messages m WHERE m.sender=u.id AND m.recipient=? AND m.read_at IS NULL AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=m.recipient AND c.friend=m.sender),0)) AS unread,
              (SELECT MAX(m.id) FROM messages m WHERE (m.sender=u.id AND m.recipient=?) OR (m.sender=? AND m.recipient=u.id)) AS last_id
              FROM users u WHERE u.id IN (SELECT friend FROM contacts WHERE owner=? UNION SELECT sender FROM messages WHERE recipient=? UNION SELECT recipient FROM messages WHERE sender=?)
              ORDER BY CASE WHEN (SELECT MAX(m.id) FROM messages m WHERE (m.sender=u.id AND m.recipient=?) OR (m.sender=? AND m.recipient=u.id)) IS NULL THEN 1 ELSE 0 END,last_id DESC,u.username''',(uid,uid,uid,uid,uid,uid,uid,uid))
             return {'contacts':rows},[]
+        if path=='/api/chat/clear' and method=='POST':
+            rate(('clear',uid),20,60)
+            peer=contact_target(db,d.get('with'),uid)
+            if not allowed_chat(db,uid,peer['id']):raise APIError(403,'Agrega este contacto primero.')
+            last=db.one('SELECT COALESCE(MAX(id),0) AS upto FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?)',(uid,peer['id'],peer['id'],uid))
+            upto=int(last['upto'])
+            db.run('INSERT INTO chat_clears(owner,friend,upto) VALUES (?,?,?) ON CONFLICT(owner,friend) DO UPDATE SET upto=CASE WHEN excluded.upto>chat_clears.upto THEN excluded.upto ELSE chat_clears.upto END',(uid,peer['id'],upto))
+            return {'ok':True,'cleared_through':upto},[]
         if path=='/api/messages' and method=='GET':
             peer=contact_target(db,q('with'),uid)
             if not allowed_chat(db,uid,peer['id']):raise APIError(403,'Agrega este contacto primero.')
             try:before=int(q('before','0'));after=int(q('after','0'))
             except ValueError:raise APIError(400,'Página no válida.')
             if before<0 or after<0 or (before and after) or max(before,after)>=2**63:raise APIError(400,'Página no válida.')
-            params=[uid,peer['id'],peer['id'],uid]
-            sql='SELECT id,sender,recipient,kind,body,created,read_at FROM messages WHERE ((sender=? AND recipient=?) OR (sender=? AND recipient=?))'
+            clear=db.one('SELECT upto FROM chat_clears WHERE owner=? AND friend=?',(uid,peer['id']))
+            cutoff=int(clear['upto']) if clear else 0
+            params=[uid,peer['id'],peer['id'],uid,cutoff]
+            sql='SELECT id,sender,recipient,kind,body,created,read_at FROM messages WHERE ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) AND id>?'
             if before:sql+=' AND id<?';params.append(before)
             if after:sql+=' AND id>?';params.append(after)
             rows=db.all(sql+(' ORDER BY id ASC LIMIT 101' if after else ' ORDER BY id DESC LIMIT 101'),params)
             more=len(rows)>100;rows=rows[:100]
             if not after:rows.reverse()
-            return {'messages':[{**m,'mine':m['sender']==uid} for m in rows],'more':more},[]
+            return {'messages':[{**m,'mine':m['sender']==uid} for m in rows],'more':more,'cleared_through':cutoff},[]
         if path=='/api/messages' and method=='POST':
             rate(('send',uid),50,60)
             peer=contact_target(db,d.get('with'),uid)
