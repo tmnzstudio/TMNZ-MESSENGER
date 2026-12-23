@@ -34,3 +34,11 @@ V23 GOLD — cámara, stickers, perfil, borrado de mensajes y timbre
 - Pantalla de permisos al primer inicio de sesión en el dispositivo y accesible desde Perfil: cámara, micrófono, avisos/timbre y ubicación opcional. Los archivos se seleccionan individualmente; los diálogos del sistema operativo pueden seguir en neerlandés aunque los controles de TMNZ estén en español o inglés.
 - Comprobadas localmente las rutas de perfil, contactos, eliminación individual para uno o ambos usuarios, bloqueo de terceros, lista de llamadas entrantes, respuesta y preferencias de idioma; sintaxis JS y Python. El navegador local no pudo arrancar, así que las pruebas reales de cámara, filtros, audio, timbre, recorte y permisos en Android/iPhone están pendientes.
 Commit recomendado: TMNZ V23 GOLD - camara, perfil, stickers, borrado y timbre.
+
+V23.1 GOLD — reparación de sonido y llamadas de voz
+- Reemplaza index.html. app.py se incluye sin cambios para conservar la compatibilidad con V23; no hace falta tocar la base de datos.
+- La llamada de voz captura solamente el micrófono. La pantalla y los mensajes distinguen voz de video en español e inglés.
+- La videollamada adquiere cámara y micrófono juntos al iniciar. El sonido remoto usa su propio reproductor de audio y no depende del vídeo ni de sus filtros. Se mantiene la opción «Activar sonido del invitado» para desbloquear la reproducción si el navegador la restringe.
+- Al colgar, se detienen los tracks locales y se limpian ambos reproductores remotos.
+- Sintaxis JavaScript y Python comprobada; pruebas simuladas de captura solo voz, recepción independiente audio/video, desbloqueo de audio bloqueado y liberación de recursos superadas. La prueba real entre dos teléfonos Android/iPhone sigue pendiente; Chromium local no arrancó. Algunas redes móviles requieren TURN, servicio que no se ha configurado.
+- Commit sugerido: TMNZ V23.1 GOLD - fix audio and voice calls
