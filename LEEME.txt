@@ -1,20 +1,25 @@
-TMNZ GAME CALLER V21 GOLD — actualización de prueba
-Base: V20 GOLD (index.html + app.py).
-1. Haz una copia de los dos archivos actuales en tu repositorio de GAME CALLER.
-2. Sustituye index.html y app.py JUNTOS y conserva los nombres exactos.
-3. No cambies DATABASE_URL ni las variables de configuración de Render, ni borres la base de datos.
-4. Commit sugerido: TMNZ V21 GOLD - sound stickers and mobile chat
-5. Haz Deploy latest commit en el servicio de GAME CALLER (no Music Studio).
-6. En Android/iPhone, abre nuevamente la aplicación y prueba con dos cuentas.
+TMNZ GAME CALLER V22 GOLD
+Actualización desde V21. Sustituye JUNTOS app.py e index.html en TMNZ-MESSENGER, rama main. Conserva DATABASE_URL y configuración Render. No borres la base de datos. Commit recomendado: TMNZ V22 GOLD - chat compacto y video stickers. Deploy latest commit.
 
-Novedades:
-- Chat claro, azul marino, dorado y crema; buscador, lista con iniciales, últimas conversaciones, menú de juegos, llamadas y perfil.
-- Sticker Maker: foto/imagen, texto, animación, efectos de sonido, carga de audio propio de hasta 64 KB o grabación de voz de aproximadamente 4 segundos.
-- La mosquita 3D de carcajada usa el WebP animado original y su sonido. Otras reacciones reutilizan el paquete de moscas previo y efectos de movimiento y sonido.
-- Los stickers nuevos tienen botón de reproducción, y se intenta reproducir el sonido automáticamente al recibirlos en un chat abierto. El usuario puede silenciarlos. Los navegadores pueden exigir tocar la pantalla primero.
-- Los GIF animados pequeños se pueden importar; los archivos grandes se convierten en imagen fija de 512 × 512 al crear sticker.
-- Se añadió opción de voz mediante WebRTC; requieren HTTPS y permisos del micrófono.
-- Los mensajes anteriores, usuarios y configuración permanecen en la misma base de datos. No hay migración destructiva.
-- Los stickers guardados en Mis stickers son locales al dispositivo/navegador; los enviados persisten como mensajes en el servidor.
+Cambios:
+- Pantalla principal de conversaciones más compacta; búsqueda, contactos, menú inferior, campanita. El menú negro anterior deja de ser una pantalla de navegación: cámara y llamadas se acceden como herramientas y los juegos regresan a Chats.
+- Chat con una sola cabecera, campo de escritura inferior siempre accesible, selector de stickers compacto; acciones de llamada y juego arriba.
+- Cinco nuevas reacciones 3D de la misma mosquita, con movimiento visual aplicado. Sin sonidos preinstalados.
+- Sticker Maker: importa video MP4/WebM de 4–7 s (máximo 2 MB), conserva su audio original, permite previsualizar, descargar el video original, guardar y enviar. También permite imagen, texto, animación, audio corto propio y grabación de voz.
+- Se crea una tabla adicional sticker_videos para guardar video de forma privada por mensaje. No se eliminan usuarios ni mensajes.
+- El audio automático depende de las restricciones del navegador y necesita interacción previa. Si no suena al recibir, toca el botón de altavoz. Los stickers de video permanecen como video en TMNZ, no como WebP con audio.
+- La duración se valida al importar en el navegador; el servidor valida tipo, tamaño y permisos de acceso. El límite de 2 MB evita archivos muy pesados.
+- Las pruebas locales comprobaron la transferencia exacta de bytes del MP4 con audio, autorización de emisor y receptor, rechazo de acceso de terceros, formato inválido, y compatibilidad con mensajes existentes. Sintaxis JS/Python comprobada. No se pudo renderizar en el navegador local; aún se requiere prueba móvil real, reproducción sonora y navegación final.
 
-Pruebas realizadas: sintaxis JS y Python, API local con dos cuentas, envío/recepción de sticker original y personalizado (incluido audio), lectura, rechazo de formatos inválidos y borrado de chat. No se pudo hacer una prueba visual en navegador local ni verificar WebRTC, micrófono o reproducción física del audio en Android/iPhone. No se publicó la actualización.
+V22.1 GOLD — menú de adjuntos
+- Galería: fotos JPG/PNG/WebP/GIF y videos MP4/WebM. Cámara: abre la captura del teléfono si el navegador lo admite.
+- Documentos: PDF, Office, TXT, CSV, ZIP, RTF y ODT. Archivos de hasta 8 MB.
+- Ubicación: requiere permiso de ubicación y confirmación de envío. Mapa externo de OpenStreetMap.
+- Contactos: compartir nombre con usuario TMNZ o teléfono; agenda nativa si el navegador ofrece permiso. El destinatario puede agregar el usuario TMNZ.
+- Encuestas de 2 a 6 opciones, un voto por cuenta, modificable, con resultados persistentes.
+- Eventos: título, fecha/hora, duración, lugar y nota, descarga de invitación de calendario (.ics).
+- Mensajes de voz: grabar hasta 90 s, escuchar y enviar. Requiere permiso del micrófono.
+- Adjuntos almacenados como mensajes privados accesibles solo a participantes, no cifrados de extremo a extremo. Dos tablas nuevas se crean automáticamente sin borrar datos: chat_files y poll_votes.
+- Se comprobó localmente el envío y recepción de fotos, video y documentos, consulta parcial de video, formato válido de audio, contactos, ubicación, eventos, votos y restricciones de acceso. JavaScript/Python comprobados sintácticamente. Se requiere prueba móvil de cámara, micrófono, geolocalización, calendario, presentación y reproducción. No publicada.
+
+Sustituye app.py e index.html de esta V22.1 juntos. Commit sugerido: TMNZ V22.1 GOLD - adjuntos, voz, encuestas y eventos.

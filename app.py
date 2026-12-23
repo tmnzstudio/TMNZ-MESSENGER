@@ -1,4 +1,4 @@
-"""TMNZ Messenger V21 — same-origin WSGI web app with persistent private inbox."""
+"""TMNZ Messenger V22.1 — same-origin WSGI web app with persistent private inbox."""
 import os, json, re, secrets, time, hashlib, hmac, sqlite3, threading, base64
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -53,6 +53,9 @@ def init():
                 'CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS contacts (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,friend))',
                 f'CREATE TABLE IF NOT EXISTS messages (id {auto}, sender BIGINT NOT NULL REFERENCES users(id), recipient BIGINT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, body TEXT NOT NULL, created BIGINT NOT NULL, read_at BIGINT)',
+                'CREATE TABLE IF NOT EXISTS chat_files (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,filename TEXT NOT NULL,payload TEXT NOT NULL)',
+                'CREATE TABLE IF NOT EXISTS poll_votes (message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,choice INTEGER NOT NULL,PRIMARY KEY(message_id,user_id))',
+                'CREATE TABLE IF NOT EXISTS sticker_videos (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,payload TEXT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS chat_clears (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, upto BIGINT NOT NULL, PRIMARY KEY(owner,friend))',
                 'CREATE INDEX IF NOT EXISTS message_sender ON messages(sender,recipient,id)',
                 'CREATE INDEX IF NOT EXISTS message_recipient ON messages(recipient,sender,id)',
@@ -114,11 +117,26 @@ def post_data(env):
     if not env.get('CONTENT_TYPE','').startswith('application/json'):raise APIError(415,'Formato no válido.')
     try:
         n=int(env.get('CONTENT_LENGTH') or 0)
-        if n<1 or n>(250000 if env.get("PATH_INFO")=="/api/messages" else 10000):raise ValueError()
+        if n<1 or n>(12000000 if env.get("PATH_INFO")=="/api/messages" else 10000):raise ValueError()
         data=json.loads(env['wsgi.input'].read(n))
         if not isinstance(data,dict):raise ValueError()
         return data
     except (ValueError,UnicodeError):raise APIError(400,'Datos no válidos.')
+def video_sticker(body):
+    try:
+        if not isinstance(body,str) or len(body)>2850000:return None
+        o=json.loads(body)
+        if not isinstance(o,dict) or set(o)-{'v','asset','label','caption','motion','sound','video'} or o.get('v')!=1 or o.get('asset')!='video':return None
+        if not isinstance(o.get('label'),str) or len(o['label'])>48 or not isinstance(o.get('caption'),str) or len(o['caption'])>60:return None
+        if o.get('motion')!='none' or o.get('sound')!='none':return None
+        match=re.fullmatch(r'data:video/(mp4|webm);base64,([A-Za-z0-9+/=]+)',o.get('video',''))
+        if not match:return None
+        fmt,payload=match.groups();b=base64.b64decode(payload,validate=True)
+        if not 0<len(b)<=2097152:return None
+        if fmt=='mp4' and b[4:8]!=b'ftyp' or fmt=='webm' and not b.startswith(b'\x1a\x45\xdf\xa3'):return None
+        del o['video']
+        return o,'video/'+fmt,payload
+    except (ValueError,TypeError,KeyError,AttributeError):return None
 def valid_sticker(body):
     if not isinstance(body,str) or len(body)>240000:return False
     try:
@@ -143,6 +161,70 @@ def valid_sticker(body):
         return True
     except (ValueError,TypeError,KeyError,AttributeError):return False
 
+def share_message(body):
+    import math, datetime
+    if not isinstance(body,str) or len(body)>11500000:return None
+    try:
+        o=json.loads(body)
+        if not isinstance(o,dict):return None
+        kind=o.get('type')
+        def text(key,limit,required=True):
+            v=o.get(key,'')
+            if not isinstance(v,str) or len(v)>limit or required and not v.strip():raise ValueError()
+            return v.strip()
+        def degree(key,limit):
+            v=o.get(key)
+            if type(v) not in (int,float) or not math.isfinite(v) or not -limit<=v<=limit:raise ValueError()
+            return round(v,5)
+        if kind in ('photo','video','voice','document'):
+            name=text('name',120)
+            if any(ord(c)<32 or c in '/\\' for c in name):return None
+            m=re.fullmatch(r'data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=]+)',o.get('data',''))
+            if not m:return None
+            mime,data=m.groups();mime=mime.lower();raw=base64.b64decode(data,validate=True)
+            if not 0<len(raw)<=8388608:return None
+            if kind=='photo':
+                ok=mime=='image/png' and raw.startswith(b'\x89PNG\r\n\x1a\n') or mime=='image/jpeg' and raw.startswith(b'\xff\xd8\xff') or mime=='image/webp' and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP' or mime=='image/gif' and raw.startswith((b'GIF87a',b'GIF89a'))
+            elif kind=='video':
+                ok=mime=='video/mp4' and raw[4:8]==b'ftyp' or mime=='video/webm' and raw.startswith(b'\x1a\x45\xdf\xa3')
+            elif kind=='voice':
+                ok=mime=='audio/mpeg' and (raw.startswith(b'ID3') or len(raw)>1 and raw[0]==255 and raw[1]&224==224) or mime=='audio/webm' and raw.startswith(b'\x1a\x45\xdf\xa3') or mime=='audio/ogg' and raw.startswith(b'OggS') or mime=='audio/mp4' and raw[4:8]==b'ftyp' or mime=='audio/wav' and raw[:4]==b'RIFF' and raw[8:12]==b'WAVE'
+            else:
+                ok=bool(re.search(r'\.(pdf|docx?|xlsx?|pptx?|txt|csv|zip|rtf|odt)$',name,re.I));mime='application/octet-stream'
+            if not ok:return None
+            return {'type':kind,'name':name,'mime':mime,'size':len(raw)},(mime,name,data)
+        if kind=='location':return {'type':kind,'lat':degree('lat',90),'lon':degree('lon',180),'label':text('label',100,False)},None
+        if kind=='contact':
+            result={'type':kind,'name':text('name',70),'username':text('username',24,False),'phone':text('phone',40,False)}
+            if result['username'] and not USER_RE.fullmatch(result['username']):return None
+            if not result['username'] and not result['phone']:return None
+            return result,None
+        if kind=='poll':
+            opts=o.get('options')
+            if not isinstance(opts,list) or not 2<=len(opts)<=6 or any(not isinstance(x,str) or not x.strip() or len(x)>80 for x in opts):return None
+            opts=[x.strip() for x in opts]
+            if len(set(x.casefold() for x in opts))!=len(opts):return None
+            return {'type':kind,'question':text('question',120),'options':opts},None
+        if kind=='event':
+            date=text('start',40)
+            dt=datetime.datetime.fromisoformat(date.replace('Z','+00:00'))
+            if dt.tzinfo is None:return None
+            return {'type':kind,'title':text('title',100),'start':dt.isoformat(),'duration':min(1440,max(15,int(o.get('duration',60)))),'place':text('place',150,False),'note':text('note',300,False)},None
+        return None
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):return None
+def poll_state(db,m,uid):
+    if m.get('kind')!='share':return m
+    try:o=json.loads(m['body'])
+    except (TypeError,ValueError):return m
+    if o.get('type')!='poll':return m
+    counts=[0]*len(o['options']);mine=None
+    for v in db.all('SELECT user_id,choice FROM poll_votes WHERE message_id=?',(m['id'],)):
+        if 0<=v['choice']<len(counts):
+            counts[v['choice']]+=1
+            if v['user_id']==uid:mine=v['choice']
+    return {**m,'poll':{'counts':counts,'mine':mine}}
+def accessible_message(db,mid,uid):
+    return db.one('SELECT id,sender,recipient,kind,body FROM messages m WHERE m.id=? AND (m.sender=? OR m.recipient=?) AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=? AND c.friend=CASE WHEN m.sender=? THEN m.recipient ELSE m.sender END),0)',(mid,uid,uid,uid,uid))
 def username(v):return v.strip().lower() if isinstance(v,str) else ''
 def contact_target(db,v,me):
     u=db.one('SELECT id,username,name FROM users WHERE username=?',(username(v),))
@@ -265,7 +347,7 @@ def api(env,path,method):
                     last=db.one('SELECT kind,body,created FROM messages WHERE id=? AND id>COALESCE((SELECT upto FROM chat_clears WHERE owner=? AND friend=(SELECT id FROM users WHERE username=?)),0)',(row['last_id'],uid,row['username']))
                     if last:
                         row['last_created']=last['created']
-                        row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else 'Sticker o emoji'
+                        row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else ('Adjunto · '+({'photo':'Foto','video':'Video','voice':'Audio','document':'Documento','location':'Ubicación','contact':'Contacto','poll':'Encuesta','event':'Evento'}.get(json.loads(last['body']).get('type'),'Archivo'))) if last['kind']=='share' else 'Sticker o emoji'
             return {'contacts':rows},[]
         if path=='/api/chat/clear' and method=='POST':
             rate(('clear',uid),20,60)
@@ -290,7 +372,7 @@ def api(env,path,method):
             rows=db.all(sql+(' ORDER BY id ASC LIMIT 101' if after else ' ORDER BY id DESC LIMIT 101'),params)
             more=len(rows)>100;rows=rows[:100]
             if not after:rows.reverse()
-            return {'messages':[{**m,'mine':m['sender']==uid} for m in rows],'more':more,'cleared_through':cutoff},[]
+            return {'messages':[{**poll_state(db,m,uid),'mine':m['sender']==uid} for m in rows],'more':more,'cleared_through':cutoff},[]
         if path=='/api/messages' and method=='POST':
             rate(('send',uid),50,60)
             peer=contact_target(db,d.get('with'),uid)
@@ -298,14 +380,39 @@ def api(env,path,method):
             kind=d.get('kind');body=d.get('body')
             if not isinstance(body,str):raise APIError(400,'Mensaje inválido.')
             body=body.strip()
-            if kind=='text' and 1<=len(body)<=1500 or kind=='asset' and body in ASSETS or kind=='sticker' and valid_sticker(body):
+            video=video_sticker(body) if kind=='sticker' else None
+            if video:body=json.dumps(video[0],ensure_ascii=False)
+            shared=share_message(body) if kind=='share' else None
+            if shared:
+                if shared[1]:rate(('file',uid),10,60)
+                body=json.dumps(shared[0],ensure_ascii=False)
+            if kind=='text' and 1<=len(body)<=1500 or kind=='asset' and body in ASSETS or kind=='sticker' and (video or valid_sticker(body)) or kind=='share' and shared:
                 m=db.one('INSERT INTO messages(sender,recipient,kind,body,created) VALUES (?,?,?,?,?) RETURNING id,sender,recipient,kind,body,created,read_at',(uid,peer['id'],kind,body,now()))
+                if video:
+                    meta,mime,payload=video
+                    meta['videoRef']=m['id'];m['body']=json.dumps(meta,ensure_ascii=False)
+                    db.run('UPDATE messages SET body=? WHERE id=?',(m['body'],m['id']))
+                    db.run('INSERT INTO sticker_videos(message_id,mime,payload) VALUES (?,?,?)',(m['id'],mime,payload))
+                if shared and shared[1]:
+                    meta,attachment=shared;mime,filename,payload=attachment;meta['fileRef']=m['id'];m['body']=json.dumps(meta,ensure_ascii=False)
+                    db.run('UPDATE messages SET body=? WHERE id=?',(m['body'],m['id']))
+                    db.run('INSERT INTO chat_files(message_id,mime,filename,payload) VALUES (?,?,?,?)',(m['id'],mime,filename,payload))
                 db.conn.commit()
                 # Persist the message first; a push outage must not lose the chat.
                 try:notify_recipient(peer['id'],kind,body)
                 except Exception:print('TMNZ: push delivery unavailable',flush=True)
-                return {'message':{**m,'mine':True}},[]
+                return {'message':{**poll_state(db,m,uid),'mine':True}},[]
             raise APIError(400,'Mensaje inválido.')
+        if path=='/api/poll/vote' and method=='POST':
+            rate(('vote',uid),30,60)
+            mid=d.get('id');choice=d.get('choice')
+            if type(mid)!=int or not 1<=mid<2**63 or type(choice)!=int:raise APIError(400,'Voto inválido.')
+            m=accessible_message(db,mid,uid)
+            if not m or m['kind']!='share':raise APIError(404,'Encuesta no disponible.')
+            o=json.loads(m['body'])
+            if o.get('type')!='poll' or not 0<=choice<len(o['options']):raise APIError(400,'Opción inválida.')
+            db.run('INSERT INTO poll_votes(message_id,user_id,choice) VALUES (?,?,?) ON CONFLICT(message_id,user_id) DO UPDATE SET choice=excluded.choice',(mid,uid,choice))
+            return {'poll':poll_state(db,m,uid)['poll']},[]
         if path=='/api/read' and method=='POST':
             peer=contact_target(db,d.get('with'),uid);upto=d.get('upto')
             if type(upto)!=int or not 1<=upto<2**63:raise APIError(400,'Mensaje inválido.')
@@ -323,6 +430,36 @@ def application(env,start_response):
     path=env.get('PATH_INFO','/');method=env.get('REQUEST_METHOD','GET')
     headers=[('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),('X-Frame-Options','DENY'),('Cache-Control','no-store')]
     if PRODUCTION:headers.append(('Strict-Transport-Security','max-age=31536000'))
+    if path in ('/api/sticker-video','/api/chat-file') and method=='GET':
+        try:
+            init()
+            with DB() as db:
+                u=require_user(db,env);q=parse_qs(env.get('QUERY_STRING',''));raw=q.get('id',[''])[0]
+                if not raw.isdigit() or len(raw)>18:raise APIError(400,'Video inválido.')
+                if path=='/api/chat-file':
+                    media=db.one('SELECT mime,payload,filename FROM chat_files WHERE message_id=?',(int(raw),)) if accessible_message(db,int(raw),u['id']) else None
+                else:
+                    media=db.one('SELECT v.mime,v.payload FROM sticker_videos v JOIN messages m ON m.id=v.message_id WHERE v.message_id=? AND (m.sender=? OR m.recipient=?) AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=? AND c.friend=CASE WHEN m.sender=? THEN m.recipient ELSE m.sender END),0)',(int(raw),u['id'],u['id'],u['id'],u['id']))
+                if not media:raise APIError(404,'Video no disponible.')
+            content=base64.b64decode(media['payload'])
+            base_headers=headers+[('Content-Type',media['mime']),('Accept-Ranges','bytes')]
+            if path=='/api/chat-file' and (media['mime']=='application/octet-stream' or q.get('download',[''])[0]=='1'):
+                from urllib.parse import quote
+                base_headers.append(('Content-Disposition',"attachment; filename*=UTF-8''"+quote(media['filename'],safe='')))
+            range_value=env.get('HTTP_RANGE','')
+            if range_value:
+                match=re.fullmatch(r'bytes=(\d*)-(\d*)',range_value)
+                size=len(content)
+                if match and (match[1] or match[2]):
+                    if match[1]:start=int(match[1]);end=min(int(match[2]) if match[2] else size-1,size-1)
+                    else:start=max(0,size-int(match[2]));end=size-1
+                    if 0<=start<=end<size:
+                        part=content[start:end+1]
+                        start_response('206 Partial Content',base_headers+[('Content-Range',f'bytes {start}-{end}/{size}'),('Content-Length',str(len(part)))]);return [part]
+                start_response('416 Range Not Satisfiable',base_headers+[('Content-Range',f'bytes */{len(content)}'),('Content-Length','0')]);return [b'']
+            start_response('200 OK',base_headers+[('Content-Length',str(len(content)))]);return [content]
+        except APIError as ex:
+            content=json.dumps({'error':ex.msg}).encode();start_response(str(ex.status)+' '+STATUS[ex.status],headers+[('Content-Type','application/json'),('Content-Length',str(len(content)))]);return [content]
     if path in PWA_STATIC and method=='GET':
         mime,content=PWA_STATIC[path]
         start_response('200 OK',headers+[('Content-Type',mime),('Content-Length',str(len(content)))]);return [content]
