@@ -280,7 +280,13 @@ footer{font-size:12px;color:var(--muted);line-height:1.45;text-align:center}foot
 <div id="incomingBox" hidden><p class="call-sub">Alguien quiere entrar a tu sala.</p><div class="call-actions"><button class="call-btn gold" id="acceptRoom">Aceptar</button><button class="call-btn danger" id="rejectRoom">Rechazar</button></div></div>
 <div id="remoteBox" class="remote-box" hidden><video id="remoteVideo" playsinline autoplay muted></video><audio id="remoteAudio" autoplay playsinline></audio><span id="remotePlaceholder">Esperando vídeo de la otra persona…</span><span class="remote-label">Invitado</span><button class="call-btn remote-audio" id="playRemote" hidden>Activar sonido del invitado</button></div>
 <div id="callControls" class="call-controls" hidden><button class="call-btn" id="muteCall">Silenciar micrófono</button><button class="call-btn" id="pauseCallCam">Pausar vídeo</button><button class="call-btn danger" id="endCall">Salir de la sala</button></div>
-<p class="call-status" id="callStatus" role="status">Abre una sala para videollamar.</p>
+<div id="audioCheck" hidden style="background:#fff8e9;color:#092443;border:1px solid #d5bf89;border-radius:12px;padding:10px;display:grid;gap:8px">
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div><label for="micLevel">Mi micrófono</label><meter id="micLevel" min="0" max="1" value="0" style="width:100%;height:14px"></meter></div><div><label for="hearLevel">Voz recibida</label><meter id="hearLevel" min="0" max="1" value="0" style="width:100%;height:14px"></meter></div></div>
+ <p id="audioState" role="status" style="font-size:13px;margin:0">Preparando sonido…</p><small style="font-size:11px;color:#40536a">Audio V23.2</small>
+ <button type="button" class="call-btn" id="audioUnlock">Activar sonido</button>
+ <button type="button" class="call-btn" id="audioRoute" hidden>Probar audio normal</button>
+ </div><style>#audioCheck[hidden],#audioRoute[hidden]{display:none!important}</style>
+ <p class="call-status" id="callStatus" role="status">Abre una sala para videollamar.</p>
 <details><summary>Conexión y privacidad</summary><p>Prueba entre dos personas usando la señalización de PeerJS Cloud y WebRTC. Comparte el enlace solo con la persona que quieras invitar. No guardamos los mensajes en un servidor. La conexión usa el servicio público de PeerJS; algunas redes móviles pueden requerir un servicio de retransmisión TURN fiable. La disponibilidad de esta prueba no está garantizada.</p></details>
 </section>
 <section class="camera" id="camera">
@@ -880,6 +886,89 @@ $('tmnzAssetClose').addEventListener('click',()=>showTmnzAssets(null)); window.T
 
 const params=new URLSearchParams(location.hash.slice(1));let targetRoom=params.get('room'),targetKey=params.get('key');
 const callAudioConstraints={echoCancellation:true,noiseSuppression:true,autoGainControl:true};const remoteAudio=$('remoteAudio');
+let unlockedAudio=null;
+function unlockCallAudio(){
+ try{
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return null;
+  let ctx=room?.audioCtx||unlockedAudio;
+  if(!ctx||ctx.state==='closed'){ctx=new AC();unlockedAudio=ctx;}
+  if(ctx.state!=='running')ctx.resume().catch(()=>{});
+  return ctx;
+ }catch(e){return null;}
+}
+document.addEventListener('click',e=>{if(e.target instanceof Element&&e.target.closest('#msgCallPeer,#msgVoicePeer,.v23-accept,.v16-invite-card button,#joinRoom,#createRoom,#acceptRoom,#audioUnlock,#playRemote'))unlockCallAudio();},true);
+function audioInfo(message){$('audioState').textContent=message;}
+function stopCallAudio(s){
+ clearInterval(s.audioStats);
+ for(const node of [s.audioSource,s.audioProcessor,s.audioSilent,s.audioGain])try{node?.disconnect()}catch(e){}
+ if(s.audioProcessor)s.audioProcessor.onaudioprocess=null;
+ if(s.audioCtx){if(unlockedAudio===s.audioCtx)unlockedAudio=null;s.audioCtx.close().catch(()=>{});}
+ $('micLevel').value=0;$('hearLevel').value=0;$('audioCheck').hidden=true;$('audioRoute').hidden=true;
+}
+function encodePCM(input,rate){
+ const n=Math.floor(input.length*16000/rate);if(!n||n>4096)return null;
+ const bytes=new Uint8Array(n*2);const dv=new DataView(bytes.buffer);
+ let rms=0;
+ for(let i=0;i<n;i++){const pos=i*rate/16000,j=Math.floor(pos),f=pos-j;const v=Math.max(-1,Math.min(1,input[j]*(1-f)+input[Math.min(j+1,input.length-1)]*f));dv.setInt16(i*2,Math.round(v*32767),true);rms+=v*v;}
+ return {pcm:btoa(String.fromCharCode(...bytes)),level:Math.min(1,Math.sqrt(rms/n)*9)};
+}
+function decodePCM(pcm){
+ if(typeof pcm!=='string'||pcm.length<4||pcm.length>11000)return null;
+ try{const raw=atob(pcm);if(raw.length%2||raw.length>8192)return null;const arr=new Float32Array(raw.length/2);for(let i=0;i<arr.length;i++){let x=raw.charCodeAt(i*2)|(raw.charCodeAt(i*2+1)<<8);if(x>=32768)x-=65536;arr[i]=x/32768;}return arr;}catch(e){return null;}
+}
+function setupCallAudio(s){
+ if(s.audioProcessor||!s.mic?.getAudioTracks().length)return;
+ const ctx=s.audioCtx||unlockCallAudio();
+ if(!ctx)return;
+ s.audioCtx=ctx;if(unlockedAudio===ctx)unlockedAudio=null;
+ try{
+  const src=s.audioSource=ctx.createMediaStreamSource(s.mic);
+  const proc=s.audioProcessor=ctx.createScriptProcessor(2048,1,1);
+  const silent=s.audioSilent=ctx.createGain();silent.gain.value=0;
+  const gain=s.audioGain=ctx.createGain();gain.gain.value=1;gain.connect(ctx.destination);
+  src.connect(proc);proc.connect(silent);silent.connect(ctx.destination);
+  proc.onaudioprocess=e=>{
+   if(room!==s)return;const track=s.mic?.getAudioTracks()[0];
+   if(!track?.enabled||track.readyState!=='live'){$('micLevel').value=0;return;}
+   const pack=encodePCM(e.inputBuffer.getChannelData(0),ctx.sampleRate);if(!pack)return;
+   $('micLevel').value=pack.level;
+   if(s.accepted&&s.audioProtocol&&s.data?.open&&(s.data.dataChannel?.bufferedAmount||0)<48000){
+    try{s.data.send({type:'callPCM',pcm:pack.pcm});}catch(e){}
+   }
+  };
+  s.audioStats=setInterval(()=>{
+   if(room!==s||!s.accepted)return;
+   const now=Date.now();
+   if(ctx.state!=='running'){audioInfo('Toca Activar sonido para escuchar.');return;}
+   if(s.audioProtocol&&!s.nativeSound){
+    if(!s.lastPCM||now-s.lastPCM>1800){$('hearLevel').value=0;audioInfo('Esperando voz del otro teléfono…');}
+    else audioInfo('Audio directo activo.');
+   }else audioInfo('Audio normal activo.');
+  },900);
+ }catch(e){s.audioProtocol=false;audioInfo('Usando audio normal.');}
+}
+function receivePCM(s,pcm){
+ if(!s.audioProtocol||!s.accepted||s.nativeSound)return;
+ const input=decodePCM(pcm);if(!input?.length)return;
+ const ctx=s.audioCtx;if(!ctx||ctx.state!=='running'||!s.audioGain)return;
+ let rms=0;for(const x of input)rms+=x*x;
+ $('hearLevel').value=Math.min(1,Math.sqrt(rms/input.length)*9);
+ s.lastPCM=Date.now();const buffer=ctx.createBuffer(1,input.length,16000);buffer.copyToChannel(input,0);
+ const src=ctx.createBufferSource();src.buffer=buffer;src.connect(s.audioGain);
+ const now=ctx.currentTime;
+ if(!s.audioNext||s.audioNext<now||s.audioNext>now+.35)s.audioNext=now+.06;
+ src.start(s.audioNext);s.audioNext+=buffer.duration;src.onended=()=>src.disconnect();
+}
+function updateAudioRoute(s){
+ remoteAudio.muted=!!s.audioProtocol&&!s.nativeSound;
+ if(!remoteAudio.muted&&remoteAudio.srcObject)Promise.resolve(remoteAudio.play()).catch(()=>{});
+ if(s.audioGain)s.audioGain.gain.value=s.nativeSound?0:1;
+ $('audioRoute').hidden=!s.audioProtocol;
+ $('audioRoute').textContent=s.nativeSound?'Volver a audio directo':'Probar audio normal';
+}
+$('audioUnlock').onclick=()=>{const s=room;if(!s)return;unlockCallAudio();setupCallAudio(s);if(s.audioCtx)s.audioCtx.resume().catch(()=>{});updateAudioRoute(s);if(remoteVideo.srcObject)remoteVideo.play().catch(()=>{});};
+$('audioRoute').onclick=()=>{const s=room;if(!s)return;s.nativeSound=!s.nativeSound;s.audioNext=0;unlockCallAudio();updateAudioRoute(s);};
+
 let directCall=false,voiceOnly=params.get("voice")==="1";let hasInvite=typeof targetRoom==='string'&&/^tmnz-[0-9a-f]{32}$/.test(targetRoom)&&typeof targetKey==='string'&&/^[0-9a-f]{32}$/.test(targetKey);
 function callNotice(t){callStatus.textContent=t;}
 function hexKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');}
@@ -916,7 +1005,7 @@ function stopMedia(s){
  if(s.outgoing){s.outgoing.getTracks().forEach(t=>t.stop());s.outgoing=null;}
  if(s.mic){s.mic.getTracks().forEach(t=>t.stop());s.mic=null;}
  if(s.activeCamera)turnOff();
- s.activeCamera=false;
+ stopCallAudio(s);s.activeCamera=false;
 }
 function releaseRemote(){
  remoteVideo.pause();remoteVideo.srcObject=null;remoteAudio.pause();remoteAudio.srcObject=null;remoteBox.classList.remove('live');$('playRemote').hidden=true;
@@ -946,7 +1035,7 @@ async function prepareCallMedia(s){
   callNotice('Permite el acceso al micrófono…');
   const mic=await navigator.mediaDevices.getUserMedia({video:false,audio:callAudioConstraints});
   if(room!==s){mic.getTracks().forEach(t=>t.stop());return;}
-  s.mic=mic;micReady(s);s.outgoing=mic;return;
+  s.mic=mic;micReady(s);s.outgoing=mic;setupCallAudio(s);return;
  }
  callNotice('Permite el acceso a la cámara y al micrófono…');
  s.activeCamera=true;
@@ -960,7 +1049,7 @@ async function prepareCallMedia(s){
  }
  const audioTrack=micReady(s);
  const f=makeCanvas();if(typeof f.canvas.captureStream!=='function')throw Error('Este navegador no permite transmitir los filtros.');
- drawCapture(f);s.outgoing=f.canvas.captureStream(20);s.outgoing.addTrack(audioTrack);
+ drawCapture(f);s.outgoing=f.canvas.captureStream(20);s.outgoing.addTrack(audioTrack);setupCallAudio(s);
  let previous=0;
  function paint(now){
   if(room!==s||!s.outgoing)return;
@@ -971,11 +1060,11 @@ async function prepareCallMedia(s){
 }
 function playIncomingAudio(s){
  if(room!==s||!remoteAudio.srcObject)return;
- remoteAudio.muted=false;try{remoteAudio.volume=1}catch(e){}
+ remoteAudio.muted=!!s.audioProtocol&&!s.nativeSound;try{remoteAudio.volume=1}catch(e){}
  Promise.resolve(remoteAudio.play()).then(()=>{
   if(room===s){$('playRemote').textContent='Activar sonido del invitado';}
  }).catch(()=>{
-  if(room===s){$('playRemote').hidden=false;callNotice('Toca Activar sonido del invitado para escuchar.');}
+  if(room===s&&!s.audioProtocol){$('playRemote').hidden=false;callNotice('Toca Activar sonido del invitado para escuchar.');}
  });
 }
 function bindMedia(s,c){
@@ -1002,8 +1091,8 @@ function bindMedia(s,c){
  // PeerJS may deliver tracks separately, including streamless tracks.
  // On the answering side the peer connection is created by answer().
  s.watchTracks=()=>{const pc=c.peerConnection;if(!pc||s.watchedPC===pc)return;s.watchedPC=pc;pc.addEventListener('track',e=>receive(e.track));pc.getReceivers().forEach(r=>receive(r.track));};
- c.on('close',()=>{if(room!==s)return;releaseRemote();s.media=null;callNotice('La llamada se cerró.');});
- c.on('error',()=>{if(room!==s)return;releaseRemote();callNotice('No se pudo establecer la llamada. Prueba otra red.');});
+ c.on('close',()=>{if(room!==s)return;releaseRemote();s.media=null;if(!s.audioProtocol)callNotice('La llamada se cerró.');else callNotice('El vídeo se cerró. El audio directo puede seguir activo.');});
+ c.on('error',()=>{if(room!==s)return;releaseRemote();if(!s.audioProtocol)callNotice('No se pudo establecer la llamada. Prueba otra red.');else callNotice('Audio directo activo.');});
  s.mediaTimer=setTimeout(()=>{if(room===s&&!tracks.getAudioTracks().length)callNotice('No llega el sonido. Prueba otra red; puede ser necesario un servicio TURN.');},22000);
  s.watchTracks();
 }
@@ -1012,8 +1101,9 @@ function establishGuestMedia(s){
  try{s.media=s.peer.call(s.hostId,s.outgoing,{metadata:{token:s.token}});if(!s.media)throw Error('no media connection');bindMedia(s,s.media);}
  catch(e){callNotice('No se pudo iniciar el vídeo. El chat sigue disponible.');}
 }
-function accepted(s,bothVideo){
- s.accepted=true;s.bothVideo=bothVideo;clearTimeout(s.timer);
+function accepted(s,bothVideo,audioProtocol=false){
+ s.accepted=true;s.bothVideo=bothVideo;s.audioProtocol=!!(audioProtocol&&s.audioProcessor&&bothVideo);clearTimeout(s.timer);
+ if(bothVideo){$('audioCheck').hidden=false;updateAudioRoute(s);if(s.audioProtocol){audioInfo('Audio directo activo.');if(s.voiceOnly){remoteBox.classList.add('live');$('remotePlaceholder').textContent='Llamada de voz conectada';}}}
  if(!bothVideo){stopMedia(s);toggleChatOnly(true);}
  refreshCall();
  callNotice(bothVideo?(s.voiceOnly?'Conectando la llamada de voz…':'Conectando la videollamada…'):'Chat conectado. Puedes escribir mensajes.');
@@ -1023,14 +1113,15 @@ function attachData(s,c){
  c.on('open',()=>{
   if(room!==s||s.data!==c)return;
   clearTimeout(s.timer);
-  if(s.host){if(s.direct){const bothVideo=!s.onlyChat&&c.metadata?.video===true;try{c.send({type:'accept',video:bothVideo});accepted(s,bothVideo);}catch(e){finishRoom('No se pudo aceptar la llamada.');}}else callNotice('Tu invitado está esperando que aceptes.');}
+  if(s.host){if(s.direct){const bothVideo=!s.onlyChat&&c.metadata?.video===true;try{c.send({type:'accept',video:bothVideo,audioV2:!!s.audioProcessor&&c.metadata?.audioV2===true});accepted(s,bothVideo,!!s.audioProcessor&&c.metadata?.audioV2===true);}catch(e){finishRoom('No se pudo aceptar la llamada.');}}else callNotice('Tu invitado está esperando que aceptes.');}
   else{callNotice('Esperando que el anfitrión acepte…');resetTimer(s,60000,'El anfitrión no aceptó a tiempo. Prueba de nuevo.');}
   refreshCall();
  });
  c.on('data',d=>{
   if(room!==s||s.data!==c||!d||typeof d!=='object')return;
-  if(!s.host&&d.type==='accept'&&!s.accepted){accepted(s,d.video===true&&!s.onlyChat);if(s.bothVideo)establishGuestMedia(s);}
+  if(!s.host&&d.type==='accept'&&!s.accepted){accepted(s,d.video===true&&!s.onlyChat,d.audioV2===true);if(s.bothVideo)establishGuestMedia(s);}
   else if(!s.host&&d.type==='reject'&&!s.accepted){finishRoom('El anfitrión rechazó la invitación.');}
+  else if(s.accepted&&d.type==='callPCM'){receivePCM(s,d.pcm);}
   else if(s.accepted&&d.type==='chat'&&typeof d.text==='string'){const value=d.text.slice(0,1500).trim();if(value)addChat(value,false);}
   else if(s.accepted&&d.type==='chatAsset'&&knownTmnzAsset(d.id)){addTmnzAsset(d.id,false);}else if(s.accepted&&d.type==='soundSticker'){const o=window.TMNZ21.parse(d.body);if(o)addV21Peer(o,false);}
  });
@@ -1047,7 +1138,7 @@ async function beginRoom(host){
  if(!window.Peer||!window.RTCPeerConnection){callNotice('Este navegador no admite videollamadas WebRTC. Prueba Chrome.');return;}
  if(!host&&!hasInvite){callNotice('El enlace de invitación no es válido.');return;}
  const s={host,direct:directCall,voiceOnly,hostId:host?'tmnz-'+hexKey():targetRoom,token:host?hexKey():targetKey,onlyChat:chatOnly.checked,accepted:false,bothVideo:false,open:false,peer:null,data:null,media:null,outgoing:null,mic:null,frameLoop:0,timer:0,mediaTimer:0,activeCamera:false};
- room=s;$('remotePlaceholder').textContent=s.voiceOnly?'Conectando la llamada de voz…':'Esperando vídeo de la otra persona…';muteCall.textContent='Silenciar micrófono';pauseCallCam.textContent='Pausar vídeo';clearChat();refreshCall();resetTimer(s,45000,'No se pudo preparar la sala. Revisa los permisos y tu conexión.');
+ room=s;s.audioCtx=unlockedAudio||unlockCallAudio();$('audioCheck').hidden=s.onlyChat;audioInfo('Preparando sonido…');$('remotePlaceholder').textContent=s.voiceOnly?'Conectando la llamada de voz…':'Esperando vídeo de la otra persona…';muteCall.textContent='Silenciar micrófono';pauseCallCam.textContent='Pausar vídeo';clearChat();refreshCall();resetTimer(s,45000,'No se pudo preparar la sala. Revisa los permisos y tu conexión.');
  try{
   await prepareCallMedia(s);if(room!==s)return;
   callNotice('Conectando el servicio de invitaciones…');
@@ -1055,7 +1146,7 @@ async function beginRoom(host){
   peer.on('open',()=>{
    if(room!==s)return;s.open=true;clearTimeout(s.timer);
    if(host){const url=new URL(location.href);url.hash='room='+s.hostId+'&key='+s.token+(s.voiceOnly?'&voice=1':'');$('roomLink').value=url.href;document.dispatchEvent(new CustomEvent('tmnz-invite-ready',{detail:{kind:'call',hash:url.hash}}));callNotice('Sala lista. Comparte tu enlace y espera a tu invitado.');refreshCall();}
-   else{callNotice('Buscando al anfitrión…');const c=peer.connect(s.hostId,{reliable:true,metadata:{token:s.token,video:!s.onlyChat}});attachData(s,c);resetTimer(s,25000,'No se pudo conectar con el anfitrión. Comprueba que siga en la sala y prueba otra red.');}
+   else{callNotice('Buscando al anfitrión…');const c=peer.connect(s.hostId,{reliable:true,metadata:{token:s.token,video:!s.onlyChat,audioV2:!!s.audioProcessor}});attachData(s,c);resetTimer(s,25000,'No se pudo conectar con el anfitrión. Comprueba que siga en la sala y prueba otra red.');}
   });
   peer.on('connection',c=>{
    if(room!==s||!s.host||s.data||c.metadata?.token!==s.token){c.on('open',()=>c.close());if(c.open)c.close();return;}
@@ -1075,7 +1166,7 @@ async function beginRoom(host){
 $('acceptRoom').addEventListener('click',()=>{
  const s=room;if(!s?.host||!s.data?.open||s.accepted)return;
  const bothVideo=!s.onlyChat&&s.data.metadata?.video===true;
- try{s.data.send({type:'accept',video:bothVideo});accepted(s,bothVideo);}catch(e){finishRoom('No se pudo aceptar la conexión.');}
+ try{s.data.send({type:'accept',video:bothVideo,audioV2:!!s.audioProcessor&&s.data.metadata?.audioV2===true});accepted(s,bothVideo,!!s.audioProcessor&&s.data.metadata?.audioV2===true);}catch(e){finishRoom('No se pudo aceptar la conexión.');}
 });
 $('rejectRoom').addEventListener('click',()=>{
  const s=room;if(!s?.host||!s.data)return;const c=s.data;
@@ -1092,7 +1183,7 @@ $('shareRoom').addEventListener('click',async()=>{const url=$('roomLink').value;
 muteCall.addEventListener('click',()=>{const t=room?.outgoing?.getAudioTracks()[0];if(!t)return;t.enabled=!t.enabled;muteCall.textContent=t.enabled?'Silenciar micrófono':'Activar micrófono';});
 pauseCallCam.addEventListener('click',()=>{const t=room?.outgoing?.getVideoTracks()[0];if(!t)return;t.enabled=!t.enabled;pauseCallCam.textContent=t.enabled?'Pausar vídeo':'Activar vídeo';});
 $('endCall').addEventListener('click',()=>{finishRoom('Saliste de la sala. Puedes crear otra.');muteCall.textContent='Silenciar micrófono';pauseCallCam.textContent='Pausar vídeo';});
-$('playRemote').addEventListener('click',()=>{if(room)playIncomingAudio(room);if(remoteVideo.srcObject)Promise.resolve(remoteVideo.play()).catch(()=>{});});
+$('playRemote').addEventListener('click',()=>{if(room){unlockCallAudio();playIncomingAudio(room);}if(remoteVideo.srcObject)Promise.resolve(remoteVideo.play()).catch(()=>{});});
 $('modeDomino').addEventListener('click',()=>{if(room||recording||busy){message('Termina la llamada, análisis o grabación antes de jugar.');if(room)callNotice('Sal de la sala de llamada antes de jugar.');return;}if(stream)turnOff();document.dispatchEvent(new Event('tmnz-open-domino'));});
 $('modePoker').addEventListener('click',()=>{if(room||recording||busy){message('Termina la llamada, análisis o grabación antes de jugar.');if(room)callNotice('Sal de la sala de llamada antes de jugar.');return;}if(stream)turnOff();document.dispatchEvent(new Event('tmnz-open-poker'));});
 $('modeTurtle').addEventListener('click',()=>{if(room||recording||busy){message('Termina la llamada, análisis o grabación antes de jugar.');if(room)callNotice('Sal de la sala de llamada antes de jugar.');return;}if(stream)turnOff();document.dispatchEvent(new Event('tmnz-open-turtle'));});
@@ -2175,6 +2266,7 @@ window.addEventListener('pagehide',e=>{if(room&&!e.persisted)closeRoom();});
  let lang='es';try{lang=localStorage.getItem('tmnz-ui-language')==='en'?'en':'es';}catch(e){}
  document.documentElement.lang=lang;
  Object.assign(dict,{"Llamada de voz":"Voice call","Conectando la llamada de voz…":"Connecting voice call…","Conectando la videollamada…":"Connecting video call…","Llamada de voz conectada":"Voice call connected","Llamada de voz conectada.":"Voice call connected.","Videollamada conectada.":"Video call connected.","Toca Activar sonido del invitado para escuchar.":"Tap Enable guest audio to listen.","Micrófono desconectado. Cuelga y vuelve a llamar.":"Microphone disconnected. Hang up and call again.","El micrófono requiere HTTPS y un navegador compatible.":"The microphone requires HTTPS and a supported browser.","No llega el sonido. Prueba otra red; puede ser necesario un servicio TURN.":"No incoming audio. Try another network; a TURN service may be needed.","No se pudo establecer la llamada. Prueba otra red.":"Could not connect the call. Try another network.","No se pudo contestar la llamada.":"Could not answer the call.","La llamada se cerró.":"Call disconnected."});
+ Object.assign(dict,{"Mi micrófono":"My microphone","Voz recibida":"Incoming voice","Preparando sonido…":"Preparing audio…","Probar audio normal":"Try standard audio","Volver a audio directo":"Return to direct audio","Toca Activar sonido para escuchar.":"Tap Enable audio to listen.","Esperando voz del otro teléfono…":"Waiting for voice from the other phone…","Audio directo activo.":"Direct audio active.","Audio normal activo.":"Standard audio active.","Usando audio normal.":"Using standard audio.","El vídeo se cerró. El audio directo puede seguir activo.":"Video disconnected. Direct audio may continue."});
  const patterns=[
  [/^(.*) · Leído$/,(_,t)=>t+' · Read'],
  [/^(.*) · Enviado$/,(_,t)=>t+' · Sent'],

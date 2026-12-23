@@ -42,3 +42,10 @@ V23.1 GOLD — reparación de sonido y llamadas de voz
 - Al colgar, se detienen los tracks locales y se limpian ambos reproductores remotos.
 - Sintaxis JavaScript y Python comprobada; pruebas simuladas de captura solo voz, recepción independiente audio/video, desbloqueo de audio bloqueado y liberación de recursos superadas. La prueba real entre dos teléfonos Android/iPhone sigue pendiente; Chromium local no arrancó. Algunas redes móviles requieren TURN, servicio que no se ha configurado.
 - Commit sugerido: TMNZ V23.1 GOLD - fix audio and voice calls
+
+V23.2 GOLD — audio directo Android/iPhone
+- Reemplaza únicamente index.html en TMNZ-MESSENGER. app.py sigue igual.
+- Cuando los dos teléfonos tienen V23.2, se negocia automáticamente una vía adicional de voz de baja latencia por el canal WebRTC de datos privado entre los participantes: PCM mono 16 kHz. No sube el audio al servidor de mensajes ni lo almacena. Se mantiene la vía de audio WebRTC normal como alternativa. La conexión de vídeo y los filtros se conservan.
+- Durante la llamada, aparecen dos barras (Mi micrófono y Voz recibida), el estado, un botón Activar sonido y un botón Probar audio normal / Volver a audio directo. Toca Activar sonido en los dos teléfonos si el sistema restringe la reproducción.
+- Pruebas simuladas de audio en ambos sentidos con frecuencias de entrada de 44,1 y 48 kHz, amplitud recibida, mute, alternativa normal, paquetes inválidos, control de congestión y cierre, además de sintaxis JavaScript. No se verificó en teléfonos reales ni en un navegador local (Chromium no está instalado por completo); requiere una prueba nueva Android–iPhone con ambos en V23.2. La calidad y latencia dependen de la red, el navegador y la disponibilidad de WebRTC. No garantiza funcionar en todas las redes.
+- Commit sugerido: TMNZ V23.2 GOLD - Android iPhone direct audio
