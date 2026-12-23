@@ -23,3 +23,14 @@ V22.1 GOLD — menú de adjuntos
 - Se comprobó localmente el envío y recepción de fotos, video y documentos, consulta parcial de video, formato válido de audio, contactos, ubicación, eventos, votos y restricciones de acceso. JavaScript/Python comprobados sintácticamente. Se requiere prueba móvil de cámara, micrófono, geolocalización, calendario, presentación y reproducción. No publicada.
 
 Sustituye app.py e index.html de esta V22.1 juntos. Commit sugerido: TMNZ V22.1 GOLD - adjuntos, voz, encuestas y eventos.
+
+V23 GOLD — cámara, stickers, perfil, borrado de mensajes y timbre
+- Sustituye JUNTOS app.py e index.html. Conserva DATABASE_URL y la base de datos de Render; las tablas nuevas se crean automáticamente.
+- Las pantallas principales de conversación y chat conservan su estructura y colores. Los chats tienen ahora un menú de mensaje (mantener pulsado o botón ⋯) para eliminar para mí o para todos. El borrado para todos está autorizado solo al emisor; también elimina los adjuntos almacenados de ese mensaje. No elimina copias que alguien guardó fuera de TMNZ.
+- Llamadas con cámara visible, activar/apagar, selectores trasera/delantera, filtros y colgar, sin chat visible durante la llamada. Se mantiene la llamada de voz.
+- Sticker Maker: selector conjunto de imagen/video, vista previa, descarga y envío; video de al menos 4 s y recorte automático al principio (hasta 7 s) y compresión con sonido original si supera 7 s o 2 MB. Requiere MediaRecorder, Canvas.captureStream y Web Audio compatibles; si no se puede recortar, se muestra un error. No se convierte el archivo a sticker de WhatsApp con sonido.
+- Foto de perfil con recorte cuadrado centrado y zoom, guardada en la cuenta y visible en las conversaciones.
+- Timbre original de mosquita (zumbidos) con permiso, aviso de llamada entrante y aceptación/rechazo. La campanita permite activar/desactivar los avisos y el timbre. En segundo plano o con la app cerrada el aviso depende del permiso de notificaciones, el navegador y el sistema: puede sonar con el sonido del sistema, no necesariamente con el zumbido. Las llamadas requieren conexión WebRTC y señalización; el aviso de llamada caduca en unos 65 s.
+- Pantalla de permisos al primer inicio de sesión en el dispositivo y accesible desde Perfil: cámara, micrófono, avisos/timbre y ubicación opcional. Los archivos se seleccionan individualmente; los diálogos del sistema operativo pueden seguir en neerlandés aunque los controles de TMNZ estén en español o inglés.
+- Comprobadas localmente las rutas de perfil, contactos, eliminación individual para uno o ambos usuarios, bloqueo de terceros, lista de llamadas entrantes, respuesta y preferencias de idioma; sintaxis JS y Python. El navegador local no pudo arrancar, así que las pruebas reales de cámara, filtros, audio, timbre, recorte y permisos en Android/iPhone están pendientes.
+Commit recomendado: TMNZ V23 GOLD - camara, perfil, stickers, borrado y timbre.
