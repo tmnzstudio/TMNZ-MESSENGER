@@ -1,4 +1,4 @@
-"""TMNZ Messenger V20 — same-origin WSGI web app with persistent private inbox."""
+"""TMNZ Messenger V21 — same-origin WSGI web app with persistent private inbox."""
 import os, json, re, secrets, time, hashlib, hmac, sqlite3, threading, base64
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -114,11 +114,35 @@ def post_data(env):
     if not env.get('CONTENT_TYPE','').startswith('application/json'):raise APIError(415,'Formato no válido.')
     try:
         n=int(env.get('CONTENT_LENGTH') or 0)
-        if n<1 or n>10000:raise ValueError()
+        if n<1 or n>(250000 if env.get("PATH_INFO")=="/api/messages" else 10000):raise ValueError()
         data=json.loads(env['wsgi.input'].read(n))
         if not isinstance(data,dict):raise ValueError()
         return data
     except (ValueError,UnicodeError):raise APIError(400,'Datos no válidos.')
+def valid_sticker(body):
+    if not isinstance(body,str) or len(body)>240000:return False
+    try:
+        o=json.loads(body)
+        if not isinstance(o,dict) or set(o)-{'v','asset','label','caption','motion','sound','image','audio'} or o.get('v')!=1:return False
+        for key,limit in [('label',48),('caption',60)]:
+            if not isinstance(o.get(key),str) or len(o[key])>limit:return False
+        if o.get('motion') not in ('none','bounce','shake','pulse','spin') or o.get('sound') not in ('laugh','cry','angry','like','love','party','none'):return False
+        def media(value,category,limit):
+            if not isinstance(value,str) or len(value)>limit:return False
+            pat=r'data:'+category+r'/([a-z0-9]+);base64,([A-Za-z0-9+/=]+)'
+            m=re.fullmatch(pat,value)
+            if not m:return False
+            fmt,data=m.groups();b=base64.b64decode(data,validate=True)
+            if category=='image':
+                return (fmt=='webp' and b[:4]==b'RIFF' and b[8:12]==b'WEBP') or (fmt=='png' and b.startswith(b'\x89PNG\r\n\x1a\n')) or (fmt=='jpeg' and b.startswith(b'\xff\xd8\xff')) or (fmt=='gif' and b.startswith((b'GIF87a',b'GIF89a')))
+            return len(b)<=65536 and ((fmt=='mpeg' and (b.startswith(b'ID3') or (len(b)>2 and b[0]==255 and b[1]&224==224))) or (fmt=='wav' and b[:4]==b'RIFF' and b[8:12]==b'WAVE') or (fmt=='ogg' and b.startswith(b'OggS')) or (fmt=='webm' and b.startswith(b'\x1a\x45\xdf\xa3')) or (fmt=='mp4' and b[4:8]==b'ftyp'))
+        if o.get('asset')=='custom':
+            if not media(o.get('image'),'image',145000):return False
+        elif o.get('asset') not in ('laugh','cry','angry','like','love','party') or 'image' in o:return False
+        if 'audio' in o and not media(o['audio'],'audio',90000):return False
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError):return False
+
 def username(v):return v.strip().lower() if isinstance(v,str) else ''
 def contact_target(db,v,me):
     u=db.one('SELECT id,username,name FROM users WHERE username=?',(username(v),))
@@ -236,6 +260,12 @@ def api(env,path,method):
              (SELECT MAX(m.id) FROM messages m WHERE (m.sender=u.id AND m.recipient=?) OR (m.sender=? AND m.recipient=u.id)) AS last_id
              FROM users u WHERE u.id IN (SELECT friend FROM contacts WHERE owner=? UNION SELECT sender FROM messages WHERE recipient=? UNION SELECT recipient FROM messages WHERE sender=?)
              ORDER BY CASE WHEN (SELECT MAX(m.id) FROM messages m WHERE (m.sender=u.id AND m.recipient=?) OR (m.sender=? AND m.recipient=u.id)) IS NULL THEN 1 ELSE 0 END,last_id DESC,u.username''',(uid,uid,uid,uid,uid,uid,uid,uid))
+            for row in rows:
+                if row.get('last_id'):
+                    last=db.one('SELECT kind,body,created FROM messages WHERE id=? AND id>COALESCE((SELECT upto FROM chat_clears WHERE owner=? AND friend=(SELECT id FROM users WHERE username=?)),0)',(row['last_id'],uid,row['username']))
+                    if last:
+                        row['last_created']=last['created']
+                        row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else 'Sticker o emoji'
             return {'contacts':rows},[]
         if path=='/api/chat/clear' and method=='POST':
             rate(('clear',uid),20,60)
@@ -268,7 +298,7 @@ def api(env,path,method):
             kind=d.get('kind');body=d.get('body')
             if not isinstance(body,str):raise APIError(400,'Mensaje inválido.')
             body=body.strip()
-            if kind=='text' and 1<=len(body)<=1500 or kind=='asset' and body in ASSETS:
+            if kind=='text' and 1<=len(body)<=1500 or kind=='asset' and body in ASSETS or kind=='sticker' and valid_sticker(body):
                 m=db.one('INSERT INTO messages(sender,recipient,kind,body,created) VALUES (?,?,?,?,?) RETURNING id,sender,recipient,kind,body,created,read_at',(uid,peer['id'],kind,body,now()))
                 db.conn.commit()
                 # Persist the message first; a push outage must not lose the chat.

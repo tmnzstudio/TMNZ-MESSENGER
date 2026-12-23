@@ -1,0 +1,20 @@
+TMNZ GAME CALLER V21 GOLD — actualización de prueba
+Base: V20 GOLD (index.html + app.py).
+1. Haz una copia de los dos archivos actuales en tu repositorio de GAME CALLER.
+2. Sustituye index.html y app.py JUNTOS y conserva los nombres exactos.
+3. No cambies DATABASE_URL ni las variables de configuración de Render, ni borres la base de datos.
+4. Commit sugerido: TMNZ V21 GOLD - sound stickers and mobile chat
+5. Haz Deploy latest commit en el servicio de GAME CALLER (no Music Studio).
+6. En Android/iPhone, abre nuevamente la aplicación y prueba con dos cuentas.
+
+Novedades:
+- Chat claro, azul marino, dorado y crema; buscador, lista con iniciales, últimas conversaciones, menú de juegos, llamadas y perfil.
+- Sticker Maker: foto/imagen, texto, animación, efectos de sonido, carga de audio propio de hasta 64 KB o grabación de voz de aproximadamente 4 segundos.
+- La mosquita 3D de carcajada usa el WebP animado original y su sonido. Otras reacciones reutilizan el paquete de moscas previo y efectos de movimiento y sonido.
+- Los stickers nuevos tienen botón de reproducción, y se intenta reproducir el sonido automáticamente al recibirlos en un chat abierto. El usuario puede silenciarlos. Los navegadores pueden exigir tocar la pantalla primero.
+- Los GIF animados pequeños se pueden importar; los archivos grandes se convierten en imagen fija de 512 × 512 al crear sticker.
+- Se añadió opción de voz mediante WebRTC; requieren HTTPS y permisos del micrófono.
+- Los mensajes anteriores, usuarios y configuración permanecen en la misma base de datos. No hay migración destructiva.
+- Los stickers guardados en Mis stickers son locales al dispositivo/navegador; los enviados persisten como mensajes en el servidor.
+
+Pruebas realizadas: sintaxis JS y Python, API local con dos cuentas, envío/recepción de sticker original y personalizado (incluido audio), lectura, rechazo de formatos inválidos y borrado de chat. No se pudo hacer una prueba visual en navegador local ni verificar WebRTC, micrófono o reproducción física del audio en Android/iPhone. No se publicó la actualización.
