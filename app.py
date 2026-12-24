@@ -1,4 +1,4 @@
-"""TMNZ Messenger V23 — same-origin WSGI web app with persistent private inbox."""
+"""TMNZ Messenger V24 — same-origin WSGI web app with persistent private inbox."""
 import os, json, re, secrets, time, hashlib, hmac, sqlite3, threading, base64
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -51,6 +51,7 @@ def init():
             for sql in [
                 f'CREATE TABLE IF NOT EXISTS users (id {auto}, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password TEXT NOT NULL, created BIGINT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL)',
+                'CREATE TABLE IF NOT EXISTS user_phones (user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, phone TEXT NOT NULL UNIQUE)',
                 'CREATE TABLE IF NOT EXISTS contacts (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,friend))',
                 f'CREATE TABLE IF NOT EXISTS messages (id {auto}, sender BIGINT NOT NULL REFERENCES users(id), recipient BIGINT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, body TEXT NOT NULL, created BIGINT NOT NULL, read_at BIGINT)',
                 'CREATE TABLE IF NOT EXISTS chat_files (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,filename TEXT NOT NULL,payload TEXT NOT NULL)',
@@ -87,7 +88,7 @@ def cookie(value='',max_age=SESSION_SECONDS):
 def get_current(db,env):
     token=get_cookie(env)
     if not token or len(token)>100:return None
-    return db.one('SELECT u.id,u.username,u.name,(SELECT photo FROM profile_photos WHERE user_id=u.id) AS photo FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?',(token_hash(token),now()))
+    return db.one('SELECT u.id,u.username,u.name,(SELECT phone FROM user_phones WHERE user_id=u.id) AS phone,(SELECT photo FROM profile_photos WHERE user_id=u.id) AS photo FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?',(token_hash(token),now()))
 def require_user(db,env):
     u=get_current(db,env)
     if not u:raise APIError(401,'Inicia sesión nuevamente.')
@@ -231,6 +232,22 @@ def poll_state(db,m,uid):
 def accessible_message(db,mid,uid):
     return db.one('SELECT id,sender,recipient,kind,body FROM messages m WHERE m.id=? AND (m.sender=? OR m.recipient=?) AND NOT EXISTS(SELECT 1 FROM message_deletions x WHERE x.owner=? AND x.message_id=m.id) AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=? AND c.friend=CASE WHEN m.sender=? THEN m.recipient ELSE m.sender END),0)',(mid,uid,uid,uid,uid,uid))
 def username(v):return v.strip().lower() if isinstance(v,str) else ''
+def normalize_phone(v):
+    if not isinstance(v,str) or len(v)>40:raise APIError(400,'Usa el número internacional, por ejemplo +31612345678.')
+    v=re.sub(r'[ ()-]','',v.strip())
+    if v.startswith('00'):v='+'+v[2:]
+    if not re.fullmatch(r'\+[1-9][0-9]{6,14}',v):raise APIError(400,'Usa el número internacional, por ejemplo +31612345678.')
+    return v
+def save_phone(db,uid,phone):
+    if not phone:
+        db.run('DELETE FROM user_phones WHERE user_id=?',(uid,))
+        return
+    try:
+        db.run('INSERT INTO user_phones(user_id,phone) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET phone=excluded.phone',(uid,phone))
+    except Exception as e:
+        if isinstance(e,sqlite3.IntegrityError) or getattr(e,'sqlstate',None)=='23505':
+            raise APIError(409,'Número no disponible. Usa tu usuario o elige otro número.')
+        raise
 def contact_target(db,v,me):
     u=db.one('SELECT id,username,name,(SELECT photo FROM profile_photos WHERE user_id=users.id) AS photo FROM users WHERE username=?',(username(v),))
     if not u or u['id']==me:raise APIError(404,'Usuario no encontrado.')
@@ -301,20 +318,31 @@ def api(env,path,method):
         if path=='/api/me' and method=='GET':return {'user':get_current(db,env)},[]
         if path in ('/api/register','/api/login') and method=='POST':
             u=username(d.get('username'));p=d.get('password')
-            if not USER_RE.fullmatch(u) or not isinstance(p,str) or not 1<=len(p)<=128:raise APIError(400,'Usuario o contraseña no válidos.')
+            phone=normalize_phone(d['phone']) if d.get('phone') else None
+            if not isinstance(p,str) or not 1<=len(p)<=128:raise APIError(400,'Usuario o contraseña no válidos.')
             rate(('auth-ip',ip(env)),30,300)
-            rate(('auth-user',u),8,300)
             if path.endswith('register'):
+                if not u and phone:u='user_'+secrets.token_hex(7)
+                if not USER_RE.fullmatch(u):raise APIError(400,'Usuario o contraseña no válidos.')
+                rate(('auth-user',u),8,300)
+                if phone:rate(('auth-phone',phone),8,300)
                 name=d.get('name','')
                 if not isinstance(name,str) or not 1<=len(name.strip())<=40 or not 10<=len(p)<=128:raise APIError(400,'Nombre válido y contraseña de al menos 10 caracteres.')
                 result=db.one('INSERT INTO users(username,name,password,created) VALUES (?,?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id,username,name',(u,name.strip(),password_hash(p),now()))
                 if not result:raise APIError(409,'Ese usuario ya existe.')
+                if phone:save_phone(db,result['id'],phone)
             else:
-                r=db.one('SELECT id,username,name,password FROM users WHERE username=?',(u,))
-                # Keep the cost comparable for unknown users.
+                if phone:
+                    rate(('auth-phone',phone),8,300)
+                    r=db.one('SELECT u.id,u.username,u.name,u.password FROM users u JOIN user_phones p ON p.user_id=u.id WHERE p.phone=?',(phone,))
+                else:
+                    if not USER_RE.fullmatch(u):raise APIError(400,'Usuario o contraseña no válidos.')
+                    rate(('auth-user',u),8,300)
+                    r=db.one('SELECT id,username,name,password FROM users WHERE username=?',(u,))
                 valid=password_ok(p,r['password']) if r else password_ok(p,'0'*32+':'+'0'*64)
                 if not r or not valid:raise APIError(401,'Usuario o contraseña incorrectos.')
                 result={k:r[k] for k in ('id','username','name')}
+            result['phone']=(db.one('SELECT phone FROM user_phones WHERE user_id=?',(result['id'],)) or {}).get('phone')
             result['photo']=(db.one('SELECT photo FROM profile_photos WHERE user_id=?',(result['id'],)) or {}).get('photo')
             return {'user':result},[('Set-Cookie',new_session(db,result['id'],env))]
         if path=='/api/logout' and method=='POST':
@@ -356,6 +384,13 @@ def api(env,path,method):
             if not m:raise APIError(404,'Llamada no disponible.')
             db.run('INSERT INTO call_alerts(message_id,recipient,decision) VALUES (?,?,?) ON CONFLICT(message_id) DO NOTHING',(mid,uid,decision))
             return {'ok':True},[]
+        if path=='/api/profile/phone' and method=='POST':
+            rate(('profile-phone',uid),5,300)
+            p=d.get('password')
+            if not isinstance(p,str) or not 1<=len(p)<=128 or not password_ok(p,db.one('SELECT password FROM users WHERE id=?',(uid,))['password']):raise APIError(403,'Contraseña incorrecta.')
+            phone=normalize_phone(d['phone']) if d.get('phone') else None
+            save_phone(db,uid,phone)
+            return {'phone':phone},[]
         if path=='/api/profile/photo' and method=='POST':
             rate(('profile-photo',uid),20,60)
             photo=d.get('photo')
@@ -402,7 +437,12 @@ def api(env,path,method):
             return {'ok':True},[]
         if path=='/api/contacts' and method=='POST':
             rate(('add',uid),30,60)
-            peer=contact_target(db,d.get('username'),uid)
+            if d.get('phone'):
+                phone=normalize_phone(d['phone'])
+                found=db.one('SELECT u.username FROM users u JOIN user_phones p ON p.user_id=u.id WHERE p.phone=?',(phone,))
+                if not found:raise APIError(404,'Usuario no encontrado.')
+                peer=contact_target(db,found['username'],uid)
+            else:peer=contact_target(db,d.get('username'),uid)
             db.run('INSERT INTO contacts(owner,friend) VALUES (?,?) ON CONFLICT(owner,friend) DO NOTHING',(uid,peer['id']))
             return {'contact':peer},[]
         if path=='/api/contacts' and method=='GET':
