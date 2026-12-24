@@ -1,4 +1,4 @@
-"""TMNZ Messenger V24 — same-origin WSGI web app with persistent private inbox."""
+"""TMNZ Messenger V24.1 — same-origin WSGI web app with persistent private inbox."""
 import os, json, re, secrets, time, hashlib, hmac, sqlite3, threading, base64
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -52,6 +52,8 @@ def init():
                 f'CREATE TABLE IF NOT EXISTS users (id {auto}, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password TEXT NOT NULL, created BIGINT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS user_phones (user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, phone TEXT NOT NULL UNIQUE)',
+                'CREATE TABLE IF NOT EXISTS phone_agenda (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, phone TEXT NOT NULL, label TEXT NOT NULL, friend BIGINT REFERENCES users(id) ON DELETE SET NULL, updated BIGINT NOT NULL, PRIMARY KEY(owner,phone))',
+                'CREATE INDEX IF NOT EXISTS phone_agenda_friend ON phone_agenda(owner,friend)',
                 'CREATE TABLE IF NOT EXISTS contacts (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,friend))',
                 f'CREATE TABLE IF NOT EXISTS messages (id {auto}, sender BIGINT NOT NULL REFERENCES users(id), recipient BIGINT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, body TEXT NOT NULL, created BIGINT NOT NULL, read_at BIGINT)',
                 'CREATE TABLE IF NOT EXISTS chat_files (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,filename TEXT NOT NULL,payload TEXT NOT NULL)',
@@ -439,12 +441,30 @@ def api(env,path,method):
             rate(('add',uid),30,60)
             if d.get('phone'):
                 phone=normalize_phone(d['phone'])
-                found=db.one('SELECT u.username FROM users u JOIN user_phones p ON p.user_id=u.id WHERE p.phone=?',(phone,))
-                if not found:raise APIError(404,'Usuario no encontrado.')
+                label=d.get('contact_name')
+                if label is not None and (not isinstance(label,str) or not 1<=len(label.strip())<=60):raise APIError(400,'Escribe el nombre del contacto (máximo 60 caracteres).')
+                label=label.strip() if label is not None else None
+                if phone==me.get('phone'):raise APIError(400,'No puedes agregar tu propio número.')
+                found=db.one('SELECT u.id,u.username FROM users u JOIN user_phones p ON p.user_id=u.id WHERE p.phone=?',(phone,))
+                old=db.one('SELECT friend,label FROM phone_agenda WHERE owner=? AND phone=?',(uid,phone))
+                if old and old['friend'] is not None and (not found or found['id']!=old['friend']):
+                    raise APIError(409,'Este número ya no coincide con el contacto guardado. Usa su nombre de usuario.')
+                if not found:
+                    if label is None:raise APIError(404,'Usuario no encontrado.')
+                    db.run('INSERT INTO phone_agenda(owner,phone,label,friend,updated) VALUES (?,?,?,?,?) ON CONFLICT(owner,phone) DO UPDATE SET label=excluded.label,updated=excluded.updated',(uid,phone,label,None,now()))
+                    return {'contact':None,'pending':{'phone':phone,'name':label}},[]
                 peer=contact_target(db,found['username'],uid)
+                if label is not None:
+                    db.run('INSERT INTO phone_agenda(owner,phone,label,friend,updated) VALUES (?,?,?,?,?) ON CONFLICT(owner,phone) DO UPDATE SET label=excluded.label,friend=excluded.friend,updated=excluded.updated',(uid,phone,label,peer['id'],now()))
+                    peer['saved_name']=label;peer['saved_phone']=phone
             else:peer=contact_target(db,d.get('username'),uid)
             db.run('INSERT INTO contacts(owner,friend) VALUES (?,?) ON CONFLICT(owner,friend) DO NOTHING',(uid,peer['id']))
             return {'contact':peer},[]
+        if path=='/api/contacts/pending/remove' and method=='POST':
+            rate(('agenda-remove',uid),30,60)
+            phone=normalize_phone(d.get('phone'))
+            db.run('DELETE FROM phone_agenda WHERE owner=? AND phone=? AND friend IS NULL',(uid,phone))
+            return {'ok':True},[]
         if path=='/api/contacts' and method=='GET':
             rows=db.all('''SELECT u.username,u.name,(SELECT photo FROM profile_photos WHERE user_id=u.id) AS photo,
              (SELECT COUNT(*) FROM messages m WHERE m.sender=u.id AND m.recipient=? AND m.read_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_deletions x WHERE x.owner=m.recipient AND x.message_id=m.id) AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=m.recipient AND c.friend=m.sender),0)) AS unread,
@@ -457,7 +477,17 @@ def api(env,path,method):
                     if last:
                         row['last_created']=last['created']
                         row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else ('Adjunto · '+({'photo':'Foto','video':'Video','voice':'Audio','document':'Documento','location':'Ubicación','contact':'Contacto','poll':'Encuesta','event':'Evento'}.get(json.loads(last['body']).get('type'),'Archivo'))) if last['kind']=='share' else 'Sticker o emoji'
-            return {'contacts':rows},[]
+            agenda=db.all('SELECT a.phone,a.label,a.friend,u.username FROM phone_agenda a LEFT JOIN users u ON u.id=a.friend WHERE a.owner=? ORDER BY a.updated DESC,a.phone',(uid,))
+            saved={}
+            pending=[]
+            for item in agenda:
+                if item['username']:
+                    saved.setdefault(item['username'],item)
+                else:pending.append({'phone':item['phone'],'name':item['label']})
+            for row in rows:
+                item=saved.get(row['username'])
+                if item:row['saved_name']=item['label'];row['saved_phone']=item['phone']
+            return {'contacts':rows,'pending':pending},[]
         if path=='/api/chat/clear' and method=='POST':
             rate(('clear',uid),20,60)
             peer=contact_target(db,d.get('with'),uid)
