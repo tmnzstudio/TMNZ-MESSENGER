@@ -1,14 +1,15 @@
-name: TMNZ GAME CALLER Android
+name: TMNZ GAME CALLER GOLD - Signed release
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
-      - TMNZ_GAME_CALLER_ANDROID_V1_1_SOURCE.zip
+      - TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE.zip
       - .github/workflows/build_android.yml
 permissions:
   contents: read
 jobs:
-  apk:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,21 +19,62 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
-      - name: Extract Android project
-        run: unzip -q TMNZ_GAME_CALLER_ANDROID_V1_1_SOURCE.zip -d android-build
-      - name: Build test APK
-        working-directory: android-build
-        run: gradle :app:assembleDebug --no-daemon
-      - name: Verify APK signature and name
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Install Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Extract release source
+        run: unzip -q TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE.zip -d android-build
+      - name: Build and verify signed APK and AAB
+        env:
+          TMNZ_SIGNING_SECRET: ${{ secrets.TMNZ_SIGNING_SECRET }}
+        shell: bash
         run: |
-          APK=android-build/app/build/outputs/apk/debug/app-debug.apk
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --verbose "$APK"
+          set -euo pipefail
+          if [[ -z "${TMNZ_SIGNING_SECRET:-}" ]]; then
+            echo "::error::Falta el secreto de firma TMNZ_SIGNING_SECRET. No se generará una APK debug."
+            exit 1
+          fi
+          SIGN_DIR="$(mktemp -d "$RUNNER_TEMP/tmnz-signing.XXXXXX")"
+          chmod 700 "$SIGN_DIR"
+          trap 'rm -rf "$SIGN_DIR"' EXIT
+          export SIGN_DIR
+          python3 - <<'PY'
+          import base64, json, os, pathlib
+          os.umask(0o077)
+          secret = json.loads(os.environ["TMNZ_SIGNING_SECRET"])
+          folder = pathlib.Path(os.environ["SIGN_DIR"])
+          (folder / "key.p12").write_bytes(base64.b64decode(secret["keystore"], validate=True))
+          (folder / "password").write_text(secret["password"])
+          PY
+          unset TMNZ_SIGNING_SECRET
+          export TMNZ_KEYSTORE="$SIGN_DIR/key.p12"
+          export TMNZ_KEY_PASSWORD="$(cat "$SIGN_DIR/password")"
+          echo "::add-mask::$TMNZ_KEY_PASSWORD"
+          rm "$SIGN_DIR/password"
+          EXPECTED="$(tr -d '[:space:]' < android-build/signing-cert-sha256.txt)"
+          ACTUAL="$(keytool -exportcert -storetype PKCS12 -keystore "$TMNZ_KEYSTORE" -alias tmnz-game-caller -storepass:env TMNZ_KEY_PASSWORD | sha256sum | cut -d' ' -f1)"
+          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+            echo "::error::La firma no coincide con la clave permanente original. No se generará una actualización."
+            exit 1
+          fi
+          ( cd android-build && gradle :app:assembleRelease :app:bundleRelease --no-daemon )
+          APK=android-build/app/build/outputs/apk/release/app-release.apk
+          AAB=android-build/app/build/outputs/bundle/release/app-release.aab
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$SIGN_DIR/apk-cert.txt"
+          grep -Fi "Signer #1 certificate SHA-256 digest: $EXPECTED" "$SIGN_DIR/apk-cert.txt"
+          jarsigner -verify "$AAB"
+          keytool -printcert -jarfile "$AAB" > "$SIGN_DIR/aab-cert.txt"
+          COLON="$(echo "$EXPECTED" | sed 's/../&:/g;s/:$//')"
+          grep -Fi "$COLON" "$SIGN_DIR/aab-cert.txt"
           mkdir -p deliver
-          cp "$APK" deliver/TMNZ_GAME_CALLER_GOLD_V1_1.apk
+          cp "$APK" deliver/TMNZ_GAME_CALLER_GOLD.apk
+          cp "$AAB" deliver/TMNZ_GAME_CALLER_GOLD.aab
+          printf '%s\n' "$EXPECTED" > deliver/signing-certificate-sha256.txt
+          sha256sum deliver/*.apk deliver/*.aab > deliver/checksums.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: TMNZ_GAME_CALLER_GOLD_V1_1
-          path: deliver/TMNZ_GAME_CALLER_GOLD_V1_1.apk
+          name: TMNZ_GAME_CALLER_GOLD_RELEASE
+          path: deliver/
           if-no-files-found: error
