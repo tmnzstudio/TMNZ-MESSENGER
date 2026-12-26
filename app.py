@@ -184,6 +184,13 @@ def share_message(body):
             v=o.get(key)
             if type(v) not in (int,float) or not math.isfinite(v) or not -limit<=v<=limit:raise ValueError()
             return round(v,5)
+        if kind=='kryptonite':
+            if set(o)!={'type','emoji','data'} or o.get('emoji') not in ASSETS or not o['emoji'].startswith('e-'):return None
+            data=o.get('data')
+            if not isinstance(data,str) or len(data)>7200000:return None
+            raw=base64.b64decode(data,validate=True)
+            if not 47<=len(raw)<=5*1024*1024+100000 or raw[:3]!=b'TM\x04':return None
+            return {'type':'kryptonite','emoji':o['emoji']},('application/octet-stream','mosca.tmnz',data)
         if kind in ('photo','video','voice','document'):
             name=text('name',120)
             if any(ord(c)<32 or c in '/\\' for c in name):return None
@@ -476,7 +483,7 @@ def api(env,path,method):
                     last=db.one('SELECT kind,body,created FROM messages m WHERE ((sender=? AND recipient=(SELECT id FROM users WHERE username=?)) OR (recipient=? AND sender=(SELECT id FROM users WHERE username=?))) AND NOT EXISTS(SELECT 1 FROM message_deletions x WHERE x.owner=? AND x.message_id=m.id) AND id>COALESCE((SELECT upto FROM chat_clears WHERE owner=? AND friend=(SELECT id FROM users WHERE username=?)),0) ORDER BY id DESC LIMIT 1',(uid,row['username'],uid,row['username'],uid,uid,row['username']))
                     if last:
                         row['last_created']=last['created']
-                        row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else ('Adjunto · '+({'photo':'Foto','video':'Video','voice':'Audio','document':'Documento','location':'Ubicación','contact':'Contacto','poll':'Encuesta','event':'Evento'}.get(json.loads(last['body']).get('type'),'Archivo'))) if last['kind']=='share' else 'Sticker o emoji'
+                        row['preview']=last['body'][:80] if last['kind']=='text' and not last['body'].startswith('TMNZ INVITA:') else 'Invitación TMNZ' if last['kind']=='text' else 'Sticker con sonido' if last['kind']=='sticker' else ('Adjunto · '+({'photo':'Foto','video':'Video','voice':'Audio','document':'Documento','location':'Ubicación','contact':'Contacto','poll':'Encuesta','event':'Evento'}.get(json.loads(last['body']).get('type'),'Archivo'))) if last['kind']=='share' and json.loads(last['body']).get('type')!='kryptonite' else 'Sticker o emoji'
             agenda=db.all('SELECT a.phone,a.label,a.friend,u.username FROM phone_agenda a LEFT JOIN users u ON u.id=a.friend WHERE a.owner=? ORDER BY a.updated DESC,a.phone',(uid,))
             saved={}
             pending=[]
