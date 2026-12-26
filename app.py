@@ -17,6 +17,11 @@ if DATABASE_URL:
 ASSETS={'e-'+k for k in ('joy','laugh','sad','cry','like','love','angry','wink','shock','cool','sleep','sorry','party','win')}|{'s-'+k for k in ('joy','laugh','like','love','sad','cry','win','party','cool','sorry')}
 USER_RE=re.compile(r'^[a-z0-9_]{3,24}$')
 SESSION_SECONDS=30*24*3600
+KRT_MAX_MEDIA=40*1024*1024
+KRT_MAX_PACKET=KRT_MAX_MEDIA+100000
+KRT_MAX_BASE64=4*((KRT_MAX_PACKET+2)//3)
+KRT_MAX_BODY=KRT_MAX_BASE64+1024
+KRT_MAX_REQUEST=KRT_MAX_BODY+2048
 lock=threading.Lock()
 hits=defaultdict(deque)
 ready=False
@@ -125,9 +130,13 @@ def post_data(env):
     if not env.get('CONTENT_TYPE','').startswith('application/json'):raise APIError(415,'Formato no válido.')
     try:
         n=int(env.get('CONTENT_LENGTH') or 0)
-        if n<1 or n>(12000000 if env.get("PATH_INFO")=="/api/messages" else 180000 if env.get("PATH_INFO")=="/api/profile/photo" else 10000):raise ValueError()
+        if n<1 or n>(KRT_MAX_REQUEST if env.get("PATH_INFO")=="/api/messages" else 180000 if env.get("PATH_INFO")=="/api/profile/photo" else 10000):raise ValueError()
+        if n>12000000 and env.get("PATH_INFO")=="/api/messages":
+            with DB() as db: u=require_user(db,env)
+            rate(('large-upload',u['id']),3,60)
         data=json.loads(env['wsgi.input'].read(n))
         if not isinstance(data,dict):raise ValueError()
+        if n>12000000 and (data.get('kind')!='share' or not isinstance(data.get('body'),str)):raise ValueError()
         return data
     except (ValueError,UnicodeError):raise APIError(400,'Datos no válidos.')
 def video_sticker(body):
@@ -171,11 +180,12 @@ def valid_sticker(body):
 
 def share_message(body):
     import math, datetime
-    if not isinstance(body,str) or len(body)>11500000:return None
+    if not isinstance(body,str) or len(body)>KRT_MAX_BODY:return None
     try:
         o=json.loads(body)
         if not isinstance(o,dict):return None
         kind=o.get('type')
+        if kind!='kryptonite' and len(body)>11500000:return None
         def text(key,limit,required=True):
             v=o.get(key,'')
             if not isinstance(v,str) or len(v)>limit or required and not v.strip():raise ValueError()
@@ -187,9 +197,9 @@ def share_message(body):
         if kind=='kryptonite':
             if set(o)!={'type','emoji','data'} or o.get('emoji') not in ASSETS or not o['emoji'].startswith('e-'):return None
             data=o.get('data')
-            if not isinstance(data,str) or len(data)>7200000:return None
+            if not isinstance(data,str) or len(data)>KRT_MAX_BASE64:return None
             raw=base64.b64decode(data,validate=True)
-            if not 47<=len(raw)<=5*1024*1024+100000 or raw[:3]!=b'TM\x04':return None
+            if not 47<=len(raw)<=KRT_MAX_PACKET or raw[:3]!=b'TM\x04':return None
             return {'type':'kryptonite','emoji':o['emoji']},('application/octet-stream','mosca.tmnz',data)
         if kind in ('photo','video','voice','document'):
             name=text('name',120)
