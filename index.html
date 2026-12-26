@@ -2202,20 +2202,103 @@ window.addEventListener('pagehide',e=>{if(room&&!e.persisted)closeRoom();});
  $('msgThreadIcon').src=window.TMNZ21.visual(window.TMNZ21.built('laugh'),false).querySelector('img').src;
   // KRYPTONITE: password-protected payloads sent as ordinary Mosca emoji.
  const krt=(()=> {
-  const d=$('krtPage'),to=$('krtTo'),text=$('krtText'),photo=$('krtPhoto'),audio=$('krtAudio'),pw=$('krtKey'),readKey=$('krtReadKey'),notice=$('krtNotice'),output=$('krtOutput');
-  const enc=new TextEncoder(),dec=new TextDecoder(), max=40*1024*1024, photos=new Set(['image/jpeg','image/png','image/webp','image/gif']), sounds=new Set(['audio/mpeg','audio/mp4','audio/ogg','audio/webm','audio/wav','audio/x-wav','audio/aac','audio/m4a']);
+  const d=$('krtPage'),to=$('krtTo'),text=$('krtText'),photo=$('krtPhoto'),audio=$('krtAudio'),video=$('krtVideo'),pw=$('krtKey'),readKey=$('krtReadKey'),notice=$('krtNotice'),output=$('krtOutput');
+  const enc=new TextEncoder(),dec=new TextDecoder(), max=80*1024*1024, photos=new Set(['image/jpeg','image/png','image/webp','image/gif']), sounds=new Set(['audio/mpeg','audio/mp4','audio/ogg','audio/webm','audio/wav','audio/x-wav','audio/aac','audio/m4a']), videos=new Set(['video/mp4','video/quicktime','video/webm']);
   const translate=(es,en)=>document.documentElement.lang==='en'?en:es;
-  let selected='e-joy', target=null, account=null, opened=null, busy=false, version=0, urls=[];
+  let selected='e-joy', target=null, account=null, opened=null, busy=false, version=0, urls=[], recording=null, voiceBlob=null, voiceURL='', upload=null;
   function feedback(es,en=es){notice.textContent=translate(es,en)}
-  function resetOutput(){for(const url of urls)URL.revokeObjectURL(url);urls=[];output.replaceChildren();output.hidden=true;readKey.value='';}
-  function clear(){version++;text.value='';photo.value='';audio.value='';pw.value='';resetOutput();notice.textContent='';}
+  function resetOutput(){for(const el of output.querySelectorAll('audio,video')){el.pause();el.removeAttribute('src');el.load()}for(const url of urls)URL.revokeObjectURL(url);urls=[];output.replaceChildren();output.hidden=true;readKey.value='';}
+  function mediaType(file,category){
+   if(!file)return '';
+   let t=(file.type||'').toLowerCase().split(';')[0].trim();
+   if(t==='audio/x-m4a')t='audio/mp4';if(t==='video/x-quicktime')t='video/quicktime';if(t==='audio/x-mpeg')t='audio/mpeg';
+   if(category==='video'&&t==='application/mp4')t='video/mp4';
+   if(category==='audio'&&t==='audio/m4a')t='audio/mp4';
+   if(!t||t==='application/octet-stream'){
+    const ext=(file.name||'').split('.').pop().toLowerCase();
+    const types={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',mp4:category==='video'?'video/mp4':'audio/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:category==='video'?'video/webm':'audio/webm',m4a:'audio/mp4',mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',aac:'audio/aac'};
+    t=types[ext]||'';
+   }
+   return t;
+  }
+  function clearVoice(){voiceBlob=null;const player=$('krtVoicePreview');player.pause();player.removeAttribute('src');player.load();player.hidden=true;$('krtVoiceRemove').hidden=true;if(voiceURL)URL.revokeObjectURL(voiceURL);voiceURL='';}
+  function releaseCapture(r){clearInterval(r.timer);r.stream?.getTracks().forEach(t=>t.stop());}
+  function recordUI(){$('krtRecStart').disabled=!!recording||busy;$('krtRecStop').hidden=!recording?.recorder||recording.stopping;$('krtRecStart').hidden=!!recording?.recorder&&!recording.stopping;$('krtRecTime').hidden=!recording?.recorder||recording.stopping;$('krtSend').disabled=busy||!!recording;}
+  function discardCapture(){const r=recording;recording=null;if(r){if(r.recorder?.state==='recording')try{r.recorder.stop()}catch{}releaseCapture(r);}recordUI();}
+  function clear(){version++;if(upload){upload.abort();upload=null}discardCapture();clearVoice();text.value='';photo.value='';audio.value='';video.value='';pw.value='';resetOutput();notice.textContent='';}
+  async function compatibleVoice(blob){
+   const t=mediaType(blob,'audio');
+   if(t==='audio/mp4'||t==='audio/mpeg'||t==='audio/wav')return new Blob([blob],{type:t});
+   // Convert WebM/Opus recordings locally to standard mono WAV for older devices.
+   const AC=window.AudioContext||window.webkitAudioContext, OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+   if(!AC||!OC)return new Blob([blob],{type:t});
+   let ac;
+   try{
+    ac=new AC();const decoded=await ac.decodeAudioData(await blob.arrayBuffer());
+    const rate=24000,count=Math.max(1,Math.ceil(decoded.duration*rate));if(count>rate*310)throw Error('duration');
+    const offline=new OC(1,count,rate),source=offline.createBufferSource();source.buffer=decoded;source.connect(offline.destination);source.start();
+    const rendered=await offline.startRendering(), samples=rendered.getChannelData(0),wav=new ArrayBuffer(44+samples.length*2),view=new DataView(wav);
+    const tag=(i,str)=>{for(let j=0;j<str.length;j++)view.setUint8(i+j,str.charCodeAt(j))};
+    tag(0,'RIFF');view.setUint32(4,wav.byteLength-8,true);tag(8,'WAVE');tag(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,rate,true);view.setUint32(28,rate*2,true);view.setUint16(32,2,true);view.setUint16(34,16,true);tag(36,'data');view.setUint32(40,samples.length*2,true);
+    for(let i=0;i<samples.length;i++){const x=Math.max(-1,Math.min(1,samples[i]));view.setInt16(44+2*i,x<0?x*32768:x*32767,true)}
+    return new Blob([wav],{type:'audio/wav'});
+   }catch{return new Blob([blob],{type:t})}finally{if(ac)try{await ac.close()}catch{}}
+  }
+  function stopVoice(){const r=recording;if(!r?.recorder||r.stopping)return;r.stopping=true;recordUI();try{r.recorder.stop()}catch{discardCapture();feedback('No se pudo guardar la grabación.','Could not save recording.')}releaseCapture(r);}
+  async function startVoice(){
+   if(busy||recording||!safe())return;
+   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)return feedback('La grabación requiere un navegador compatible y permiso de micrófono.','Recording requires a compatible browser and microphone permission.');
+   const r={stream:null,recorder:null,chunks:[],size:0,stopping:false,timer:null},v=version;recording=r;recordUI();feedback('Permite el acceso al micrófono.','Allow microphone access.');
+   try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});r.stream=stream;
+    if(recording!==r||version!==v||!safe()){releaseCapture(r);return}
+    const mime=['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(x=>!MediaRecorder.isTypeSupported?false:MediaRecorder.isTypeSupported(x));
+    const rec=new MediaRecorder(stream,{...(mime?{mimeType:mime}:{}),audioBitsPerSecond:64000});r.recorder=rec;
+    rec.ondataavailable=e=>{if(recording!==r||!e.data.size)return;r.size+=e.data.size;if(r.size>max){discardCapture();feedback('La grabación supera 80 MB.','Recording exceeds 80 MB.');return}r.chunks.push(e.data)};
+    rec.onerror=()=>{if(recording===r){discardCapture();feedback('Error al grabar.','Recording error.')}};
+    rec.onstop=async()=>{releaseCapture(r);if(recording!==r||version!==v)return;r.stopping=true;recordUI();
+     try{const type=(rec.mimeType||r.chunks[0]?.type||'').split(';')[0],blob=await compatibleVoice(new Blob(r.chunks,{type}));if(recording!==r||version!==v||!safe())return;if(!blob.size||!sounds.has(mediaType(blob,'audio')))throw Error('format');
+      clearVoice();audio.value='';voiceBlob=blob;voiceURL=URL.createObjectURL(blob);const p=$('krtVoicePreview');p.src=voiceURL;p.hidden=false;$('krtVoiceRemove').hidden=false;feedback('Nota de voz lista para enviar.','Voice note ready to send.');
+     }catch{if(recording===r)feedback('No se pudo guardar la grabación.','Could not save recording.')}finally{if(recording===r){recording=null;recordUI()}}
+    };
+    rec.start(500);clearVoice();audio.value='';const start=Date.now();
+    $('krtRecTime').textContent='00:00';r.timer=setInterval(()=>{if(recording!==r)return;const n=Math.floor((Date.now()-start)/1000);$('krtRecTime').textContent=String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');if(n>=300)stopVoice()},250);
+    recordUI();feedback('Grabando voz…','Recording voice…');
+   }catch{if(recording===r){discardCapture();feedback('No se pudo acceder al micrófono. Revisa los permisos.','Could not access microphone. Check permissions.')}else releaseCapture(r)}
+  }
   function close(){clear();opened=null;target=null;account=null;if(d.open)d.close();}
   function join(...parts){const o=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let i=0;for(const x of parts){o.set(x,i);i+=x.length}return o}
   function u32(n){const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a}
   async function key(p,s){const k=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:600000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
-  async function encrypt(m,ph,au,p){const a=ph?new Uint8Array(await ph.arrayBuffer()):new Uint8Array(),b=au?new Uint8Array(await au.arrayBuffer()):new Uint8Array(),h=enc.encode(JSON.stringify({m,photo:ph?.type||'',audio:au?.type||'',a:a.length,b:b.length})),salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));const c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await key(p,salt),join(u32(h.length),h,a,b)));return join(Uint8Array.of(84,77,4),salt,iv,c);}
-  async function decrypt(a,p){if(a.length<47||a.length>max+100000||a[0]!==84||a[1]!==77||a[2]!==4)throw Error('packet');const z=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:a.slice(19,31)},await key(p,a.slice(3,19)),a.slice(31)));if(z.length<4)throw Error('header');const n=new DataView(z.buffer).getUint32(0),start=4+n;if(n>100000||start>z.length)throw Error('header');const h=JSON.parse(dec.decode(z.slice(4,start)));if(typeof h.m!=='string'||!Number.isSafeInteger(h.a)||h.a<0||!Number.isSafeInteger(h.b)||h.b<0||start+h.a+h.b!==z.length||h.a&&!photos.has(h.photo)||h.b&&!sounds.has(h.audio))throw Error('format');return {h,a:z.slice(start,start+h.a),b:z.slice(start+h.a)};}
-  function base64(bytes){const parts=[];for(let i=0;i<bytes.length;i+=0x6000)parts.push(btoa(String.fromCharCode(...bytes.subarray(i,i+0x6000))));return parts.join('')}
+  async function encrypt(m,ph,au,p,vi=null){
+   const a=ph?.size||0,b=au?.size||0,c=vi?.size||0;
+   if(a+b+c>max)throw Error('80 MB');
+   const meta={m,photo:mediaType(ph,'photo'),audio:mediaType(au,'audio'),a,b};if(vi){meta.video=mediaType(vi,'video');meta.c=c}
+   const h=enc.encode(JSON.stringify(meta)),plain=new Uint8Array(4+h.length+a+b+c);
+   new DataView(plain.buffer).setUint32(0,h.length);plain.set(h,4);let off=4+h.length;
+   for(const f of [ph,au,vi])if(f){plain.set(new Uint8Array(await f.arrayBuffer()),off);off+=f.size}
+   const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+   const cipher=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await key(p,salt),plain));
+   return join(Uint8Array.of(84,77,4),salt,iv,cipher);
+  }
+  async function decrypt(a,p){
+   if(a.length<47||a.length>max+100000||a[0]!==84||a[1]!==77||a[2]!==4)throw Error('packet');
+   const z=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:a.subarray(19,31)},await key(p,a.subarray(3,19)),a.subarray(31)));
+   if(z.length<4)throw Error('header');const n=new DataView(z.buffer).getUint32(0),start=4+n;if(n>100000||start>z.length)throw Error('header');
+   const h=JSON.parse(dec.decode(z.subarray(4,start))),c=h.c===undefined?0:h.c;
+   if(typeof h.m!=='string'||!Number.isSafeInteger(h.a)||h.a<0||!Number.isSafeInteger(h.b)||h.b<0||!Number.isSafeInteger(c)||c<0||h.a+h.b+c>max||start+h.a+h.b+c!==z.length||h.a&&!photos.has(h.photo)||h.b&&!sounds.has(h.audio)||c&&!videos.has(h.video))throw Error('format');
+   return {h,a:z.subarray(start,start+h.a),b:z.subarray(start+h.a,start+h.a+h.b),c:z.subarray(start+h.a+h.b)};
+  }
+  async function sendPacket(recipient,emoji,packet,signal){
+   const r=await fetch('/api/krt-send?with='+encodeURIComponent(recipient)+'&emoji='+encodeURIComponent(emoji),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:packet,cache:'no-store',signal});
+   let data;try{data=await r.json()}catch{throw Error(translate('No se pudo conectar al servidor.','Could not connect to server.'))}
+   if(!r.ok)throw Error(data.error||translate('Error del servidor.','Server error.'));return data;
+  }
+  function addPlayer(tag,bytes,type){
+   const player=document.createElement(tag),url=URL.createObjectURL(new Blob([bytes],{type}));urls.push(url);player.src=url;player.controls=true;player.preload='metadata';if(tag==='video')player.playsInline=true;output.append(player);
+   const ext={'video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm','audio/mp4':'m4a','audio/m4a':'m4a','audio/wav':'wav','audio/x-wav':'wav','audio/webm':'webm','audio/ogg':'ogg','audio/mpeg':'mp3','audio/aac':'aac'}[type]||'bin';
+   const link=document.createElement('a');link.href=url;link.download='Kryptonite.'+ext;link.textContent=tag==='video'?translate('Guardar video','Save video'):translate('Guardar audio','Save audio');link.className='krt-download';output.append(link);
+  }
   function info(m){if(m.kind!=='share')return null;try{const a=JSON.parse(m.body);return a.type==='kryptonite'&&assets[a.emoji]?.kind==='emoji'&&Number.isSafeInteger(a.fileRef)&&a.fileRef===m.id?a:null}catch{return null}}
   function open(mode,m=null){if(!user||inlineCall||directGameMode||busy)return;clear();account=user.id;target=peer?.username||null;opened=m;const receive=mode==='read';$('krtSendPanel').hidden=receive;$('krtReadPanel').hidden=!receive;to.hidden=receive||!!target;$('krtToLabel').hidden=receive||!!target;$('krtRecipient').hidden=receive;
    $('krtRecipient').textContent=target?'@'+target:'';
@@ -2227,9 +2310,29 @@ window.addEventListener('pagehide',e=>{if(room&&!e.persisted)closeRoom();});
   function safe(){return d.open&&account===user?.id&&!inlineCall&&!directGameMode}
   const grid=$('krtEmojiGrid');for(const [id,a] of Object.entries(assets)){if(a.kind!=='emoji')continue;const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',a.label);b.setAttribute('aria-pressed',String(id===selected));const i=document.createElement('img');i.src=a.src;i.alt=a.label;b.append(i);b.onclick=()=>{selected=id;for(const v of grid.children)v.setAttribute('aria-pressed',String(v===b));};grid.append(b);}
   $('krtClose').onclick=close;$('krtClear').onclick=clear;
+  $('krtRecStart').onclick=startVoice;$('krtRecStop').onclick=stopVoice;$('krtVoiceRemove').onclick=()=>{clearVoice();feedback('Grabación eliminada.','Recording removed.')};audio.addEventListener('change',()=>{discardCapture();clearVoice()});
   d.addEventListener('cancel',e=>{e.preventDefault();close()});d.addEventListener('close',clear);
-  $('krtSend').onclick=async()=>{if(busy||!safe())return;const recipient=target||to.value,p=pw.value,m=text.value,ph=photo.files[0],au=audio.files[0];if(!recipient)return feedback('Selecciona un contacto.','Choose a contact.');if(!p||p.length<8)return feedback('Usa una clave de al menos 8 caracteres.','Use a passphrase of at least 8 characters.');if(!m&&!ph&&!au)return feedback('Añade contenido.','Add content.');if((ph?.size||0)+(au?.size||0)>max)return feedback('La foto y el audio juntos superan 40 MB.','Photo and audio together exceed 40 MB.');if(ph&&!photos.has(ph.type)||au&&!sounds.has(au.type))return feedback('Formato de foto o audio no compatible.','Unsupported photo or audio format.');if(!globalThis.crypto?.subtle)return feedback('Necesitas una conexión HTTPS.','An HTTPS connection is required.');const v=version,auth=account,recipientInfo=v21ContactsCache.find(c=>c.username===recipient)||peer;busy=true;$('krtSend').disabled=true;feedback('Encriptando…','Encrypting…');try{const packet=await encrypt(m,ph,au,p);if(!safe()||version!==v||user.id!==auth||target&&peer?.username!==target)return;const body=JSON.stringify({type:'kryptonite',emoji:selected,data:base64(packet)});const result=await api('messages',{with:recipient,kind:'share',body});if(user?.id!==auth||version!==v||!d.open)return;if(peer?.username===recipient){merge([result.message]);renderMessages();close();}else{close();if(recipientInfo?.username===recipient)await openPeer(recipientInfo);else await loadContacts();}status(translate('Enviado.','Sent.'));}catch(e){if(version===v)feedback('No se pudo enviar. '+(e.message||''),'Could not send. '+(e.message||''));}finally{busy=false;$('krtSend').disabled=false}};
-  $('krtUnlock').onclick=async()=>{if(busy||!safe()||!opened)return;const p=readKey.value;if(!p)return feedback('Introduce la clave.','Enter the passphrase.');const m=opened,x=info(m),v=version;resetOutput();busy=true;$('krtUnlock').disabled=true;feedback('Abriendo…','Opening…');try{if(!x||!globalThis.crypto?.subtle)throw Error('no');const r=await fetch('/api/chat-file?id='+encodeURIComponent(x.fileRef),{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error('no');const {h,a,b}=await decrypt(new Uint8Array(await r.arrayBuffer()),p);if(!safe()||version!==v)return;const t=document.createElement('p');t.setAttribute('data-tmnz-raw','');t.textContent=h.m;output.append(t);if(h.a){const i=document.createElement('img'),url=URL.createObjectURL(new Blob([a],{type:h.photo}));urls.push(url);i.src=url;i.alt=translate('Foto','Photo');output.append(i)}if(h.b){const i=document.createElement('audio'),url=URL.createObjectURL(new Blob([b],{type:h.audio}));urls.push(url);i.src=url;i.controls=true;output.append(i)}output.hidden=false;feedback('Contenido abierto.','Content opened.');}catch{if(version===v)feedback('No se pudo abrir con esa clave.','Could not open with that passphrase.');}finally{busy=false;$('krtUnlock').disabled=false}};
+  $('krtSend').onclick=async()=>{
+   if(busy||recording||!safe())return;
+   const recipient=target||to.value,p=pw.value,m=text.value,ph=photo.files[0],au=voiceBlob||audio.files[0],vi=video.files[0],chosen=selected;
+   if(!recipient)return feedback('Selecciona un contacto.','Choose a contact.');
+   if(!p||p.length<8)return feedback('Usa una clave de al menos 8 caracteres.','Use a passphrase of at least 8 characters.');
+   if(!m&&!ph&&!au&&!vi)return feedback('Añade contenido.','Add content.');
+   if((ph?.size||0)+(au?.size||0)+(vi?.size||0)>max)return feedback('Los archivos juntos superan 80 MB.','Attachments together exceed 80 MB.');
+   if(ph&&!photos.has(mediaType(ph,'photo'))||au&&!sounds.has(mediaType(au,'audio'))||vi&&!videos.has(mediaType(vi,'video')))return feedback('Formato no compatible. Para video utiliza MP4, MOV o WebM.','Unsupported format. Use MP4, MOV or WebM for video.');
+   if(!globalThis.crypto?.subtle)return feedback('Necesitas una conexión HTTPS.','An HTTPS connection is required.');
+   const v=version,auth=account,recipientInfo=v21ContactsCache.find(c=>c.username===recipient)||peer;busy=true;recordUI();feedback('Encriptando…','Encrypting…');
+   try{
+    const packet=await encrypt(m,ph,au,p,vi);
+    if(!safe()||version!==v||user.id!==auth||target&&peer?.username!==target)return;
+    upload=new AbortController();feedback('Enviando…','Sending…');const result=await sendPacket(recipient,chosen,packet,upload.signal);upload=null;
+    if(user?.id!==auth||version!==v||!d.open)return;
+    if(peer?.username===recipient){merge([result.message]);renderMessages();close();}else{close();if(recipientInfo?.username===recipient)await openPeer(recipientInfo);else await loadContacts();}
+    status(translate('Enviado.','Sent.'));
+   }catch(e){if(version===v)feedback('No se pudo enviar. '+(e.message||''),'Could not send. '+(e.message||''));}
+   finally{upload=null;busy=false;recordUI()}
+  };
+  $('krtUnlock').onclick=async()=>{if(busy||!safe()||!opened)return;const p=readKey.value;if(!p)return feedback('Introduce la clave.','Enter the passphrase.');const m=opened,x=info(m),v=version;resetOutput();busy=true;$('krtUnlock').disabled=true;feedback('Abriendo…','Opening…');try{if(!x||!globalThis.crypto?.subtle)throw Error('no');const r=await fetch('/api/chat-file?id='+encodeURIComponent(x.fileRef),{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw Error('no');const {h,a,b,c}=await decrypt(new Uint8Array(await r.arrayBuffer()),p);if(!safe()||version!==v)return;const t=document.createElement('p');t.setAttribute('data-tmnz-raw','');t.textContent=h.m;output.append(t);if(h.a){const i=document.createElement('img'),url=URL.createObjectURL(new Blob([a],{type:h.photo}));urls.push(url);i.src=url;i.alt=translate('Foto','Photo');output.append(i)}if(h.b)addPlayer('audio',b,h.audio);if(c.length)addPlayer('video',c,h.video);output.hidden=false;feedback('Contenido abierto.','Content opened.');}catch{if(version===v)feedback('No se pudo abrir con esa clave.','Could not open with that passphrase.');}finally{busy=false;$('krtUnlock').disabled=false}};
   $('krtHome').onclick=()=>open('send');$('krtChat').onclick=()=>open('send');
   window.addEventListener('pagehide',close);
   return {info,emoji,close};
@@ -2521,8 +2624,9 @@ main.call-mode.v21-voice .buttons,main.call-mode.chat-only .buttons{display:none
 <section class="msg-card">
 <h3>Enviar mensaje secreto</h3><p id="krtRecipient" data-tmnz-raw></p><label id="krtToLabel" for="krtTo">Contacto</label><select id="krtTo"></select>
 <label>Mensaje<textarea id="krtText" maxlength="4000" placeholder="Escribe un mensaje…"></textarea></label>
-<div class="krt-files"><label>Fotografía<input id="krtPhoto" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label><label>Audio<input id="krtAudio" type="file" accept="audio/*"></label></div>
-<p class="msg-note">Foto y audio: máximo 40 MB en total.</p>
+<div class="krt-files"><label>Fotografía<input id="krtPhoto" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label><label>Video<input id="krtVideo" type="file" accept="video/mp4,video/quicktime,video/webm,.mov,.mp4,.m4v,.webm"></label><label>Audio<input id="krtAudio" type="file" accept="audio/*"></label></div>
+<div class="krt-voice"><button type="button" class="msg-secondary" id="krtRecStart">🎙 Grabar voz</button><button type="button" class="krt-primary" id="krtRecStop" hidden>⏹ Detener grabación</button><span id="krtRecTime" data-tmnz-raw role="status" hidden>00:00</span><audio id="krtVoicePreview" controls hidden></audio><button type="button" class="msg-secondary" id="krtVoiceRemove" hidden>Eliminar grabación</button></div>
+<p class="msg-note">Foto, audio y video: máximo 80 MB en total. Nota de voz: hasta 5 minutos.</p>
 <label>Elige tu mosquita</label><div id="krtEmojiGrid" aria-label="Emojis de la mosquita"></div>
 <label>Clave secreta<input id="krtKey" type="password" maxlength="128" autocomplete="off"></label>
 <p class="msg-note">Usa al menos 8 caracteres. Comparte la clave por otro medio seguro.</p>
@@ -2549,7 +2653,12 @@ main.call-mode.v21-voice .buttons,main.call-mode.chat-only .buttons{display:none
 #krtPage label{display:grid;gap:5px;font-weight:650;font-size:14px}
 #krtPage textarea,#krtPage select,#krtPage input:not([type=file]){width:100%;border:1px solid #d9c9a0;background:#fffdf7;color:#092443;padding:10px;border-radius:10px;font:inherit;box-sizing:border-box}
 #krtPage textarea{min-height:90px;resize:vertical}
-#krtPage .krt-files{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#krtPage .krt-files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#krtPage .krt-files label{min-width:0}
+#krtPage .krt-voice{display:grid;gap:8px;min-width:0}
+#krtPage .krt-voice audio{max-width:100%;width:100%}
+#krtRecTime{font-weight:bold;color:#9b3030}
+#krtPage .krt-download{display:block;color:#235a36;text-decoration:underline;font-size:14px;margin:6px 0}
 #krtPage input[type=file]{font-size:12px;width:100%;min-width:0}
 #krtPage #krtEmojiGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
 #krtPage #krtEmojiGrid button{min-width:0;padding:3px;background:#fff8e9;border:1px solid #e4d3a9;border-radius:9px}
@@ -2558,7 +2667,8 @@ main.call-mode.v21-voice .buttons,main.call-mode.chat-only .buttons{display:none
 #krtPage .krt-primary{background:linear-gradient(135deg,#22643f,#153d2a);border:1px solid #22643f;color:#fff;font-weight:bold;padding:12px;border-radius:10px}
 #krtReadEmoji{width:80px;height:80px;object-fit:contain;margin:auto}
 #krtOutput{white-space:pre-wrap;overflow-wrap:anywhere;background:#e5f0d7;border:1px solid #82a56b;border-radius:10px;padding:10px}
-#krtOutput img,#krtOutput audio{max-width:100%;display:block;margin:8px auto}
+#krtOutput img,#krtOutput audio,#krtOutput video{max-width:100%;display:block;margin:8px auto}
+#krtOutput video{width:100%;max-height:60vh;background:#092443;border-radius:8px}
 #krtNotice{font-size:14px;color:#235a36}
 #krtClear{width:100%}
 #krtHome{width:100%;margin:6px 0;flex:none}

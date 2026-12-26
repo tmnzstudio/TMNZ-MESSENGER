@@ -22,6 +22,8 @@ KRT_MAX_PACKET=KRT_MAX_MEDIA+100000
 KRT_MAX_BASE64=4*((KRT_MAX_PACKET+2)//3)
 KRT_MAX_BODY=KRT_MAX_BASE64+1024
 KRT_MAX_REQUEST=KRT_MAX_BODY+2048
+KRT_STREAM_MAX=80*1024*1024+100000
+KRT_CHUNK=1024*1024
 lock=threading.Lock()
 hits=defaultdict(deque)
 ready=False
@@ -62,6 +64,8 @@ def init():
                 'CREATE TABLE IF NOT EXISTS contacts (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,friend))',
                 f'CREATE TABLE IF NOT EXISTS messages (id {auto}, sender BIGINT NOT NULL REFERENCES users(id), recipient BIGINT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, body TEXT NOT NULL, created BIGINT NOT NULL, read_at BIGINT)',
                 'CREATE TABLE IF NOT EXISTS chat_files (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,filename TEXT NOT NULL,payload TEXT NOT NULL)',
+                'CREATE TABLE IF NOT EXISTS krt_stream_files (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,size BIGINT NOT NULL)',
+                'CREATE TABLE IF NOT EXISTS krt_stream_parts (message_id BIGINT NOT NULL REFERENCES krt_stream_files(message_id) ON DELETE CASCADE,part INTEGER NOT NULL,payload BYTEA NOT NULL,PRIMARY KEY(message_id,part))',
                 'CREATE TABLE IF NOT EXISTS poll_votes (message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,choice INTEGER NOT NULL,PRIMARY KEY(message_id,user_id))',
                 'CREATE TABLE IF NOT EXISTS sticker_videos (message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,payload TEXT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS chat_clears (owner BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, friend BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, upto BIGINT NOT NULL, PRIMARY KEY(owner,friend))',
@@ -121,12 +125,14 @@ def rate(key,n,seconds):
 def ip(env):
     # Render terminates TLS; use last forwarded hop only when configured as production.
     return (env.get('HTTP_X_FORWARDED_FOR','').split(',')[-1].strip() if PRODUCTION else '') or env.get('REMOTE_ADDR','unknown')
-def post_data(env):
+def check_origin(env):
     if env.get('HTTP_ORIGIN'):
         origin=urlsplit(env['HTTP_ORIGIN'])
         if origin.netloc.lower()!=env.get('HTTP_HOST','').lower() or origin.scheme not in ('http','https') or (PRODUCTION and origin.scheme!='https'):
             raise APIError(403,'Origen no autorizado.')
     if env.get('HTTP_SEC_FETCH_SITE')=='cross-site':raise APIError(403,'Origen no autorizado.')
+def post_data(env):
+    check_origin(env)
     if not env.get('CONTENT_TYPE','').startswith('application/json'):raise APIError(415,'Formato no válido.')
     try:
         n=int(env.get('CONTENT_LENGTH') or 0)
@@ -329,9 +335,59 @@ def notify_recipient(uid,kind,body):
                 with DB() as db:db.run('DELETE FROM push_subscriptions WHERE endpoint=? AND subscription=?',(sub['endpoint'],sub['subscription']))
         except Exception:pass
 
+def krt_stream_send(env):
+    # Raw encrypted packet: no base64 copies of the entire upload.
+    check_origin(env)
+    if env.get('CONTENT_TYPE','').split(';',1)[0].strip().lower()!='application/octet-stream':raise APIError(415,'Formato no válido.')
+    try:n=int(env.get('CONTENT_LENGTH') or 0)
+    except (ValueError,TypeError):raise APIError(400,'Tamaño no válido.')
+    if not 47<=n<=KRT_STREAM_MAX:raise APIError(400,'El contenido supera 80 MB o no es válido.')
+    q=parse_qs(env.get('QUERY_STRING',''));recipient=q.get('with',[''])[0];emoji=q.get('emoji',[''])[0]
+    if emoji not in ASSETS or not emoji.startswith('e-'):raise APIError(400,'Mosquita inválida.')
+    with DB() as db:
+        uid=require_user(db,env)['id'];peer=contact_target(db,recipient,uid)
+        if not allowed_chat(db,uid,peer['id']):raise APIError(403,'Agrega este contacto primero.')
+        rate(('send',uid),50,60);rate(('file',uid),10,60)
+        if n>12000000:rate(('large-upload',uid),3,60)
+        stream=env['wsgi.input']
+        def read_exact(count):
+            out=bytearray()
+            while len(out)<count:
+                chunk=stream.read(count-len(out))
+                if not chunk:raise APIError(400,'Envío incompleto. Inténtalo otra vez.')
+                out.extend(chunk)
+            return bytes(out)
+        first=read_exact(min(KRT_CHUNK,n))
+        if first[:3]!=b'TM\x04':raise APIError(400,'Mensaje inválido.')
+        body=json.dumps({'type':'kryptonite','emoji':emoji},ensure_ascii=False)
+        m=db.one('INSERT INTO messages(sender,recipient,kind,body,created) VALUES (?,?,?,?,?) RETURNING id,sender,recipient,kind,body,created,read_at',(uid,peer['id'],'share',body,now()))
+        mid=m['id'];body=json.dumps({'type':'kryptonite','emoji':emoji,'fileRef':mid},ensure_ascii=False);m['body']=body
+        db.run('UPDATE messages SET body=? WHERE id=?',(body,mid))
+        db.run('INSERT INTO krt_stream_files(message_id,size) VALUES (?,?)',(mid,n))
+        db.run('INSERT INTO krt_stream_parts(message_id,part,payload) VALUES (?,?,?)',(mid,0,first))
+        remaining=n-len(first);part=1
+        while remaining:
+            block=read_exact(min(KRT_CHUNK,remaining))
+            db.run('INSERT INTO krt_stream_parts(message_id,part,payload) VALUES (?,?,?)',(mid,part,block))
+            remaining-=len(block);part+=1
+        db.conn.commit()
+        try:notify_recipient(peer['id'],'share',body)
+        except Exception:print('TMNZ: push delivery unavailable',flush=True)
+        return {'message':{**m,'mine':True}},[]
+
+def krt_stream_download(mid,uid,size):
+    # A query per block keeps client-side PostgreSQL buffering bounded.
+    with DB() as db:
+        if not accessible_message(db,mid,uid):return
+        for part in range((size+KRT_CHUNK-1)//KRT_CHUNK):
+            row=db.one('SELECT payload FROM krt_stream_parts WHERE message_id=? AND part=?',(mid,part))
+            if not row:return
+            yield bytes(row['payload'])
+
 def api(env,path,method):
     query=parse_qs(env.get('QUERY_STRING',''))
     q=lambda k,default='':query.get(k,[default])[0]
+    if path=='/api/krt-send' and method=='POST':return krt_stream_send(env)
     d=post_data(env) if method=='POST' else {}
     with DB() as db:
         if path=='/api/me' and method=='GET':return {'user':get_current(db,env)},[]
@@ -593,7 +649,12 @@ def application(env,start_response):
                 u=require_user(db,env);q=parse_qs(env.get('QUERY_STRING',''));raw=q.get('id',[''])[0]
                 if not raw.isdigit() or len(raw)>18:raise APIError(400,'Video inválido.')
                 if path=='/api/chat-file':
-                    media=db.one('SELECT mime,payload,filename FROM chat_files WHERE message_id=?',(int(raw),)) if accessible_message(db,int(raw),u['id']) else None
+                    allowed=accessible_message(db,int(raw),u['id'])
+                    streamed=db.one('SELECT size FROM krt_stream_files WHERE message_id=?',(int(raw),)) if allowed else None
+                    if streamed:
+                        start_response('200 OK',headers+[('Content-Type','application/octet-stream'),('Content-Disposition','attachment; filename="mosca.tmnz"'),('Content-Length',str(streamed['size']))])
+                        return krt_stream_download(int(raw),u['id'],streamed['size'])
+                    media=db.one('SELECT mime,payload,filename FROM chat_files WHERE message_id=?',(int(raw),)) if allowed else None
                 else:
                     media=db.one('SELECT mime,payload FROM sticker_videos WHERE message_id=?',(int(raw),)) if accessible_message(db,int(raw),u['id']) else None
                 if not media:raise APIError(404,'Video no disponible.')
