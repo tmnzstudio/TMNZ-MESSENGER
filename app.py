@@ -677,6 +677,10 @@ def application(env,start_response):
             start_response('200 OK',base_headers+[('Content-Length',str(len(content)))]);return [content]
         except APIError as ex:
             content=json.dumps({'error':ex.msg}).encode();start_response(str(ex.status)+' '+STATUS[ex.status],headers+[('Content-Type','application/json'),('Content-Length',str(len(content)))]);return [content]
+    # Google Search Console ownership verification (public exact path only).
+    if path=='/google1e68a933dea0081c.html' and method=='GET':
+        content=b'google-site-verification: google1e68a933dea0081c.html'
+        start_response('200 OK',headers+[('Content-Type','text/html; charset=utf-8'),('Content-Length',str(len(content)))]);return [content]
     if path in PWA_STATIC and method=='GET':
         mime,content=PWA_STATIC[path]
         start_response('200 OK',headers+[('Content-Type',mime),('Content-Length',str(len(content)))]);return [content]
