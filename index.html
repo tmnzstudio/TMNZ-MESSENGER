@@ -376,7 +376,7 @@ footer{font-size:12px;color:var(--muted);line-height:1.45;text-align:center}foot
 <p class="msg-note">No compartas tu contraseña. El servidor guarda los mensajes; esta versión todavía no tiene cifrado de extremo a extremo.</p>
 </section>
 <section id="msgHome" hidden><button type="button" class="msg-secondary" id="krtHome">KRYPTONITE</button>
-<div class="msg-card">
+<div class="msg-card" id="krtContactCard">
 <div class="msg-section-top"><h2>Conversaciones</h2><button class="msg-secondary" id="v22AddToggle" type="button">＋ Contacto</button><button class="msg-secondary" id="msgShareUser" type="button" hidden>Mi usuario</button></div>
 <form id="msgAddForm" class="msg-add" hidden><div class="v24-options"><button type="button" class="msg-secondary" id="v24ContactUser" aria-pressed="true">Por usuario</button><button type="button" class="msg-secondary" id="v24ContactPhone" aria-pressed="false">Por teléfono</button></div><input id="v241ContactName" hidden maxlength="60" placeholder="Nombre del contacto" aria-label="Nombre del contacto" autocomplete="off"><input id="msgAddUser" required maxlength="40" aria-label="Usuario del contacto" placeholder="Agregar por @usuario"><button id="v241ContactSave" class="msg-primary">Agregar</button><p class="msg-note" id="v24ContactNote" hidden>El número no se verifica por SMS. Confirma la identidad por otro medio.</p></form>
 <input id="v21Search" type="search" placeholder="Buscar contacto" aria-label="Buscar contacto"><div id="msgContactList"></div>
@@ -2382,7 +2382,7 @@ window.TMNZ221.install({send,getPeer:()=>peer?.username||null});
 #tmnzInbox .msg-top #msgIdentity{font-size:11px!important;margin:2px 0}
 #tmnzInbox .msg-top #v17Bell{min-height:34px!important;min-width:36px;font-size:12px!important;padding:4px 7px!important;white-space:nowrap}
 #tmnzInbox #msgHome:not([hidden]){display:flex;flex-direction:column;flex:1;min-height:0!important;overflow:hidden;gap:7px}
-#tmnzInbox #msgHome>.msg-card:first-child{display:flex;flex-direction:column;flex:1;min-height:0;gap:5px;border:none!important;padding:0!important;background:transparent!important;overflow:hidden}
+#tmnzInbox #msgHome>#krtContactCard{display:flex;flex-direction:column;flex:1;min-height:0;gap:5px;border:none!important;padding:0!important;background:transparent!important;overflow:hidden}
 #tmnzInbox #msgHome .msg-section-top{padding:2px 2px 5px}
 #tmnzInbox #msgHome .msg-section-top h2{font-size:15px;margin:0}
 #tmnzInbox #v22AddToggle{font-size:12px;min-height:33px;padding:4px 9px}
@@ -2560,7 +2560,7 @@ main.call-mode.v21-voice .buttons,main.call-mode.chat-only .buttons{display:none
 #krtOutput img,#krtOutput audio{max-width:100%;display:block;margin:8px auto}
 #krtNotice{font-size:14px;color:#235a36}
 #krtClear{width:100%}
-#krtHome{width:100%;margin:6px 0}
+#krtHome{width:100%;margin:6px 0;flex:none}
 </style>
 </body></html>
 
