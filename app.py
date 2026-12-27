@@ -24,6 +24,7 @@ KRT_MAX_BODY=KRT_MAX_BASE64+1024
 KRT_MAX_REQUEST=KRT_MAX_BODY+2048
 KRT_STREAM_MAX=80*1024*1024+100000
 KRT_CHUNK=1024*1024
+CHAT_FILE_MAX=80*1024*1024
 lock=threading.Lock()
 hits=defaultdict(deque)
 ready=False
@@ -375,6 +376,61 @@ def krt_stream_send(env):
         except Exception:print('TMNZ: push delivery unavailable',flush=True)
         return {'message':{**m,'mine':True}},[]
 
+def chat_stream_send(env):
+    # Binary attachments avoid the large base64 allocations of the original JSON route.
+    check_origin(env)
+    if env.get('CONTENT_TYPE','').split(';',1)[0].strip().lower()!='application/octet-stream':raise APIError(415,'Formato no válido.')
+    try:n=int(env.get('CONTENT_LENGTH') or 0)
+    except (ValueError,TypeError):raise APIError(400,'Tamaño no válido.')
+    if not 0<n<=CHAT_FILE_MAX:raise APIError(400,'Máximo 80 MB por archivo.')
+    q=parse_qs(env.get('QUERY_STRING',''));get=lambda k:q.get(k,[''])[0]
+    kind,name,mime=get('type'),get('name'),get('mime')
+    if kind not in ('photo','video','voice','document'):raise APIError(400,'Formato no válido.')
+    with DB() as db:
+        uid=require_user(db,env)['id'];peer=contact_target(db,get('with'),uid)
+        if not allowed_chat(db,uid,peer['id']):raise APIError(403,'Agrega este contacto primero.')
+        rate(('send',uid),50,60);rate(('file',uid),10,60)
+        if n>12000000:rate(('large-upload',uid),3,60)
+        stream=env['wsgi.input']
+        def read_exact(count):
+            out=bytearray()
+            while len(out)<count:
+                chunk=stream.read(count-len(out))
+                if not chunk:raise APIError(400,'Envío incompleto. Inténtalo otra vez.')
+                out.extend(chunk)
+            return bytes(out)
+        first=read_exact(min(KRT_CHUNK,n))
+        # Reuse the same MIME, filename and signature checks as small chat attachments.
+        probe=share_message(json.dumps({'type':kind,'name':name,'data':'data:'+mime+';base64,'+base64.b64encode(first).decode('ascii')}))
+        if not probe or not probe[1]:raise APIError(400,'Archivo no válido.')
+        meta=probe[0];meta['size']=n
+        body=json.dumps(meta,ensure_ascii=False)
+        m=db.one('INSERT INTO messages(sender,recipient,kind,body,created) VALUES (?,?,?,?,?) RETURNING id,sender,recipient,kind,body,created,read_at',(uid,peer['id'],'share',body,now()))
+        mid=m['id'];meta['fileRef']=mid;body=json.dumps(meta,ensure_ascii=False);m['body']=body
+        db.run('UPDATE messages SET body=? WHERE id=?',(body,mid))
+        db.run('INSERT INTO chat_files(message_id,mime,filename,payload) VALUES (?,?,?,?)',(mid,meta['mime'],meta['name'],''))
+        db.run('INSERT INTO krt_stream_files(message_id,size) VALUES (?,?)',(mid,n))
+        db.run('INSERT INTO krt_stream_parts(message_id,part,payload) VALUES (?,?,?)',(mid,0,first))
+        remaining=n-len(first);part=1
+        while remaining:
+            block=read_exact(min(KRT_CHUNK,remaining))
+            db.run('INSERT INTO krt_stream_parts(message_id,part,payload) VALUES (?,?,?)',(mid,part,block))
+            remaining-=len(block);part+=1
+        db.conn.commit()
+        try:notify_recipient(peer['id'],'share',body)
+        except Exception:print('TMNZ: push delivery unavailable',flush=True)
+        return {'message':{**m,'mine':True}},[]
+
+def chat_stream_download(mid,uid,start,end):
+    # Stream only the requested byte range for video seeking and downloads.
+    with DB() as db:
+        if not accessible_message(db,mid,uid):return
+        for part in range(start//KRT_CHUNK,end//KRT_CHUNK+1):
+            row=db.one('SELECT payload FROM krt_stream_parts WHERE message_id=? AND part=?',(mid,part))
+            if not row:return
+            base=part*KRT_CHUNK
+            yield bytes(row['payload'])[max(0,start-base):end-base+1]
+
 def krt_stream_download(mid,uid,size):
     # A query per block keeps client-side PostgreSQL buffering bounded.
     with DB() as db:
@@ -388,6 +444,7 @@ def api(env,path,method):
     query=parse_qs(env.get('QUERY_STRING',''))
     q=lambda k,default='':query.get(k,[default])[0]
     if path=='/api/krt-send' and method=='POST':return krt_stream_send(env)
+    if path=='/api/chat-upload' and method=='POST':return chat_stream_send(env)
     d=post_data(env) if method=='POST' else {}
     with DB() as db:
         if path=='/api/me' and method=='GET':return {'user':get_current(db,env)},[]
@@ -669,8 +726,27 @@ def application(env,start_response):
                     allowed=accessible_message(db,int(raw),u['id'])
                     streamed=db.one('SELECT size FROM krt_stream_files WHERE message_id=?',(int(raw),)) if allowed else None
                     if streamed:
-                        start_response('200 OK',headers+[('Content-Type','application/octet-stream'),('Content-Disposition','attachment; filename="mosca.tmnz"'),('Content-Length',str(streamed['size']))])
-                        return krt_stream_download(int(raw),u['id'],streamed['size'])
+                        normal=db.one('SELECT mime,filename FROM chat_files WHERE message_id=?',(int(raw),))
+                        if not normal:
+                            start_response('200 OK',headers+[('Content-Type','application/octet-stream'),('Content-Disposition','attachment; filename="mosca.tmnz"'),('Content-Length',str(streamed['size']))])
+                            return krt_stream_download(int(raw),u['id'],streamed['size'])
+                        size=streamed['size'];start=0;end=size-1
+                        base_headers=headers+[('Content-Type',normal['mime']),('Accept-Ranges','bytes')]
+                        if normal['mime']=='application/octet-stream' or q.get('download',[''])[0]=='1':
+                            from urllib.parse import quote
+                            base_headers.append(('Content-Disposition',"attachment; filename*=UTF-8''"+quote(normal['filename'],safe='')))
+                        range_value=env.get('HTTP_RANGE','')
+                        if range_value:
+                            match=re.fullmatch(r'bytes=(\d*)-(\d*)',range_value)
+                            if match and (match[1] or match[2]):
+                                if match[1]:start=int(match[1]);end=min(int(match[2]) if match[2] else size-1,size-1)
+                                else:start=max(0,size-int(match[2]));end=size-1
+                                if 0<=start<=end<size:
+                                    start_response('206 Partial Content',base_headers+[('Content-Range',f'bytes {start}-{end}/{size}'),('Content-Length',str(end-start+1))])
+                                    return chat_stream_download(int(raw),u['id'],start,end)
+                            start_response('416 Range Not Satisfiable',base_headers+[('Content-Range',f'bytes */{size}'),('Content-Length','0')]);return [b'']
+                        start_response('200 OK',base_headers+[('Content-Length',str(size))])
+                        return chat_stream_download(int(raw),u['id'],start,end)
                     media=db.one('SELECT mime,payload,filename FROM chat_files WHERE message_id=?',(int(raw),)) if allowed else None
                 else:
                     media=db.one('SELECT mime,payload FROM sticker_videos WHERE message_id=?',(int(raw),)) if accessible_message(db,int(raw),u['id']) else None
