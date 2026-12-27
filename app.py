@@ -430,6 +430,23 @@ def api(env,path,method):
             if lang not in ('es','en'):raise APIError(400,'Idioma no válido.')
             db.run('INSERT INTO ui_preferences(user_id,lang) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET lang=excluded.lang',(uid,lang))
             return {'ok':True},[]
+        if path=='/api/alerts' and method=='GET':
+            # Alert cursor is private to the authenticated recipient; payloads are never returned.
+            after=q('after')
+            latest=db.one('SELECT COALESCE(MAX(id),0) AS id FROM messages WHERE recipient=?',(uid,))['id']
+            if not after:return {'cursor':str(latest),'count':0},[]
+            if not after.isdigit() or len(after)>18:raise APIError(400,'Aviso no válido.')
+            cursor=int(after)
+            if cursor>latest:return {'cursor':str(latest),'count':0},[]
+            items=db.all('''SELECT m.id FROM messages m
+                WHERE m.recipient=? AND m.id>? AND m.id<=?
+                AND NOT (m.kind='text' AND SUBSTR(m.body,1,18)='TMNZ INVITA: call ')
+                AND NOT EXISTS(SELECT 1 FROM message_deletions x WHERE x.owner=m.recipient AND x.message_id=m.id)
+                AND m.id>COALESCE((SELECT c.upto FROM chat_clears c WHERE c.owner=m.recipient AND c.friend=m.sender),0)
+                ORDER BY m.id ASC LIMIT 100''',(uid,cursor,latest))
+            # Advance past calls as well, so those only use the dedicated call ringtone.
+            next_cursor=items[-1]['id'] if len(items)==100 else latest
+            return {'cursor':str(next_cursor),'count':len(items)},[]
         if path=='/api/calls/incoming' and method=='GET':
             items=db.all('''SELECT m.id,m.body,m.created,u.username,u.name,(SELECT photo FROM profile_photos WHERE user_id=u.id) AS photo
                 FROM messages m JOIN users u ON u.id=m.sender
