@@ -218,7 +218,7 @@ def share_message(body):
             if kind=='photo':
                 ok=mime=='image/png' and raw.startswith(b'\x89PNG\r\n\x1a\n') or mime=='image/jpeg' and raw.startswith(b'\xff\xd8\xff') or mime=='image/webp' and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP' or mime=='image/gif' and raw.startswith((b'GIF87a',b'GIF89a'))
             elif kind=='video':
-                ok=mime=='video/mp4' and raw[4:8]==b'ftyp' or mime=='video/webm' and raw.startswith(b'\x1a\x45\xdf\xa3')
+                ok=mime=='video/mp4' and raw[4:8]==b'ftyp' or mime=='video/webm' and raw.startswith(b'\x1a\x45\xdf\xa3') or mime=='video/quicktime' and len(raw)>=8 and raw[4:8] in (b'ftyp',b'moov',b'mdat',b'wide',b'free',b'skip') and (int.from_bytes(raw[:4],'big') in (0,1) or int.from_bytes(raw[:4],'big')>=8)
             elif kind=='voice':
                 ok=mime=='audio/mpeg' and (raw.startswith(b'ID3') or len(raw)>1 and raw[0]==255 and raw[1]&224==224) or mime=='audio/webm' and raw.startswith(b'\x1a\x45\xdf\xa3') or mime=='audio/ogg' and raw.startswith(b'OggS') or mime=='audio/mp4' and raw[4:8]==b'ftyp' or mime=='audio/wav' and raw[:4]==b'RIFF' and raw[8:12]==b'WAVE'
             else:
@@ -440,11 +440,54 @@ def krt_stream_download(mid,uid,size):
             if not row:return
             yield bytes(row['payload'])
 
+sticker_conversion_lock=threading.BoundedSemaphore(1)
+def sticker_convert(env):
+    import shutil, subprocess, tempfile
+    check_origin(env)
+    if env.get('CONTENT_TYPE','').split(';',1)[0].strip().lower()!='application/octet-stream':raise APIError(415,'Formato no válido.')
+    try:n=int(env.get('CONTENT_LENGTH') or 0)
+    except (ValueError,TypeError):raise APIError(400,'Tamaño no válido.')
+    if not 0<n<=CHAT_FILE_MAX:raise APIError(400,'Máximo 80 MB para convertir el vídeo.')
+    with DB() as db:uid=require_user(db,env)['id']
+    rate(('sticker-convert',uid),4,60)
+    if not sticker_conversion_lock.acquire(blocking=False):raise APIError(429,'El conversor está ocupado. Inténtalo en un momento.')
+    try:
+        try:
+            import imageio_ffmpeg
+            exe=imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError,RuntimeError):exe=shutil.which('ffmpeg')
+        if not exe:raise APIError(503,'Conversor no instalado en el servidor.')
+        with tempfile.TemporaryDirectory(prefix='tmnz_sticker_') as temp:
+            inp=Path(temp)/'input.video';out=Path(temp)/'sticker.mp4'
+            remaining=n
+            with inp.open('wb') as f:
+                while remaining:
+                    data=env['wsgi.input'].read(min(remaining,1024*1024))
+                    if not data:raise APIError(400,'Envío incompleto.')
+                    f.write(data);remaining-=len(data)
+            with inp.open('rb') as f:header=f.read(32)
+            if not (header.startswith(b'\x1a\x45\xdf\xa3') or header[4:8] in (b'ftyp',b'moov',b'mdat',b'wide',b'free',b'skip')):raise APIError(400,'Formato de vídeo no válido.')
+            try:
+                # Decode only a local MP4/MOV/WebM container, never nested network resources.
+                fmt='matroska' if header.startswith(b'\x1a\x45\xdf\xa3') else 'mov'
+                cmd=[exe,'-nostdin','-hide_banner','-loglevel','error','-protocol_whitelist','file','-f',fmt,'-threads','2','-i',str(inp),'-map','0:v:0','-map','0:a:0?','-t','7','-vf',"scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=25",'-c:v','libx264','-preset','veryfast','-threads','2','-pix_fmt','yuv420p','-b:v','1150k','-maxrate','1400k','-bufsize','1400k','-c:a','aac','-b:a','96k','-movflags','+faststart','-y',str(out)]
+                subprocess.run(cmd,check=True,timeout=25,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if not out.exists() or not 0<out.stat().st_size<=2097152:raise APIError(400,'No se pudo comprimir el vídeo a 2 MB.')
+                # ffmpeg reports output duration in progress, including when inputs are short.
+                check=subprocess.run([exe,'-nostdin','-hide_banner','-i',str(out)],capture_output=True,timeout=5)
+                match=re.search(rb'Duration: (\d+):(\d+):(\d+(?:\.\d+)?)',check.stderr)
+                if not match or int(match[1])*3600+int(match[2])*60+float(match[3])<3.95:raise APIError(400,'El vídeo debe durar al menos 4 segundos.')
+                encoded=base64.b64encode(out.read_bytes()).decode('ascii')
+                return {'video':'data:video/mp4;base64,'+encoded},[]
+            except (subprocess.SubprocessError,OSError):raise APIError(400,'No se pudo convertir este vídeo. Prueba otro archivo.')
+    finally:sticker_conversion_lock.release()
+
 def api(env,path,method):
     query=parse_qs(env.get('QUERY_STRING',''))
     q=lambda k,default='':query.get(k,[default])[0]
     if path=='/api/krt-send' and method=='POST':return krt_stream_send(env)
     if path=='/api/chat-upload' and method=='POST':return chat_stream_send(env)
+    if path=='/api/sticker-convert' and method=='POST':return sticker_convert(env)
     d=post_data(env) if method=='POST' else {}
     with DB() as db:
         if path=='/api/me' and method=='GET':return {'user':get_current(db,env)},[]
@@ -705,7 +748,7 @@ def api(env,path,method):
             db.run('UPDATE messages SET read_at=? WHERE recipient=? AND sender=? AND id<=? AND read_at IS NULL',(now(),uid,peer['id'],upto))
             return {'ok':True},[]
         raise APIError(404,'Ruta no encontrada.')
-STATUS={200:'OK',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',409:'Conflict',415:'Unsupported Media Type',429:'Too Many Requests',500:'Internal Server Error'}
+STATUS={200:'OK',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',409:'Conflict',415:'Unsupported Media Type',429:'Too Many Requests',500:'Internal Server Error',503:'Service Unavailable'}
 PWA_STATIC={
 '/manifest.webmanifest':('application/manifest+json',base64.b64decode('eyJpZCI6ICIvIiwgIm5hbWUiOiAiVE1OWiBNZXNzZW5nZXIgR09MRCIsICJzaG9ydF9uYW1lIjogIlRNTloiLCAibGFuZyI6ICJlcyIsICJzdGFydF91cmwiOiAiLyIsICJzY29wZSI6ICIvIiwgImRpc3BsYXkiOiAic3RhbmRhbG9uZSIsICJiYWNrZ3JvdW5kX2NvbG9yIjogIiMxMDE1MWMiLCAidGhlbWVfY29sb3IiOiAiIzEwMTUxYyIsICJpY29ucyI6IFt7InNyYyI6ICIvaWNvbi0xOTIucG5nIiwgInNpemVzIjogIjE5MngxOTIiLCAidHlwZSI6ICJpbWFnZS9wbmciLCAicHVycG9zZSI6ICJhbnkgbWFza2FibGUifSwgeyJzcmMiOiAiL2ljb24tNTEyLnBuZyIsICJzaXplcyI6ICI1MTJ4NTEyIiwgInR5cGUiOiAiaW1hZ2UvcG5nIiwgInB1cnBvc2UiOiAiYW55IG1hc2thYmxlIn1dfQ==')),
 '/sw.js':('application/javascript; charset=utf-8',base64.b64decode('c2VsZi5hZGRFdmVudExpc3RlbmVyKCdpbnN0YWxsJywoKT0+c2VsZi5za2lwV2FpdGluZygpKTsKc2VsZi5hZGRFdmVudExpc3RlbmVyKCdhY3RpdmF0ZScsZT0+ZS53YWl0VW50aWwoc2VsZi5jbGllbnRzLmNsYWltKCkpKTsKLy8gTm8gcHJpdmF0ZSBjaGF0cywgY3JlZGVudGlhbHMsIG9yIEFQSSByZXNwb25zZXMgYXJlIGNhY2hlZC4Kc2VsZi5hZGRFdmVudExpc3RlbmVyKCdmZXRjaCcsKCk9Pnt9KTsKc2VsZi5hZGRFdmVudExpc3RlbmVyKCdwdXNoJyxlPT57bGV0IHA9e307dHJ5e3A9ZS5kYXRhLmpzb24oKX1jYXRjaChfKXt9O2NvbnN0IGJvZHk9cC5sYW5nPT09J2VuJz8ocC5raW5kPT09J2NhbGwnPydJbmNvbWluZyBUTU5aIGNhbGwuJzpwLmtpbmQ9PT0nZ2FtZSc/J1lvdSBoYXZlIGEgZ2FtZSBpbnZpdGF0aW9uLic6J1lvdSBoYXZlIGEgbmV3IG1lc3NhZ2UuJyk6KHAua2luZD09PSdjYWxsJz8nTGxhbWFkYSBlbnRyYW50ZSBkZSBUTU5aLic6cC5raW5kPT09J2dhbWUnPydUaWVuZXMgdW5hIGludml0YWNpw7NuIGEganVnYXIuJzonVGllbmVzIHVuIG1lbnNhamUgbnVldm8uJyk7ZS53YWl0VW50aWwoUHJvbWlzZS5hbGwoW3NlbGYucmVnaXN0cmF0aW9uLnNob3dOb3RpZmljYXRpb24oJ1RNTlogTWVzc2VuZ2VyJyx7Ym9keSxpY29uOicvaWNvbi0xOTIucG5nJyxiYWRnZTonL2ljb24tMTkyLnBuZycsdGFnOid0bW56LScrU3RyaW5nKHAua2luZHx8J21lc3NhZ2UnKSxyZW5vdGlmeTp0cnVlLC4uLihwLmtpbmQ9PT0nY2FsbCc/e3ZpYnJhdGU6WzMwMCwxODAsMzAwLDE4MCw1MDBdLHJlcXVpcmVJbnRlcmFjdGlvbjp0cnVlfTp7fSl9KSxzZWxmLm5hdmlnYXRvci5zZXRBcHBCYWRnZT9zZWxmLm5hdmlnYXRvci5zZXRBcHBCYWRnZShOdW1iZXIocC51bnJlYWQpfHwxKS5jYXRjaCgoKT0+e30pOlByb21pc2UucmVzb2x2ZSgpXSkpO30pOwpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoJ25vdGlmaWNhdGlvbmNsaWNrJyxlPT57ZS5ub3RpZmljYXRpb24uY2xvc2UoKTtlLndhaXRVbnRpbCgoYXN5bmMoKT0+e2NvbnN0IHdpbmRvd3M9YXdhaXQgc2VsZi5jbGllbnRzLm1hdGNoQWxsKHt0eXBlOid3aW5kb3cnLGluY2x1ZGVVbmNvbnRyb2xsZWQ6dHJ1ZX0pO2NvbnN0IHc9d2luZG93cy5maW5kKGM9Pm5ldyBVUkwoYy51cmwpLnBhdGhuYW1lPT09Jy8nJiYhbmV3IFVSTChjLnVybCkuaGFzaCk7aWYodyl7YXdhaXQgdy5mb2N1cygpO3JldHVybjt9YXdhaXQgc2VsZi5jbGllbnRzLm9wZW5XaW5kb3coJy8nKTt9KSgpKTt9KTsK')),
