@@ -1,10 +1,10 @@
-name: TMNZ GAME CALLER GOLD - Signed release
+name: TMNZ GAME CALLER GOLD V27 - Signed release with notifications
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE.zip
+      - TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27.zip
       - .github/workflows/build_android.yml
 permissions:
   contents: read
@@ -48,7 +48,27 @@ jobs:
           test -x "$SDK_ROOT/build-tools/36.0.0/apksigner"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt2"
       - name: Extract release source
-        run: unzip -q TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE.zip -d android-build
+        run: unzip -q TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27.zip -d android-build
+      - name: Configure Firebase Android app
+        env:
+          TMNZ_FIREBASE_ANDROID_JSON: ${{ secrets.TMNZ_FIREBASE_ANDROID_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCONFIG'
+          import os, json, pathlib
+          raw = os.environ.get('TMNZ_FIREBASE_ANDROID_JSON', '')
+          if not raw:
+              raise SystemExit('Missing GitHub secret TMNZ_FIREBASE_ANDROID_JSON (google-services.json).')
+          try:
+              config = json.loads(raw)
+              project = config['project_info']['project_id']
+              clients = config['client']
+              assert project and any(c['client_info']['android_client_info']['package_name'] == 'com.tmnz.gamecaller' for c in clients)
+          except (ValueError, KeyError, TypeError, AssertionError):
+              raise SystemExit('Firebase Android configuration does not match com.tmnz.gamecaller.')
+          pathlib.Path('android-build/app/google-services.json').write_text(raw)
+          PYCONFIG
       - name: Build and verify signed APK and AAB
         env:
           TMNZ_SIGNING_SECRET: ${{ secrets.TMNZ_SIGNING_SECRET }}
