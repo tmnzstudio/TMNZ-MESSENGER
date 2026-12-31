@@ -1,10 +1,10 @@
-name: TMNZ GAME CALLER GOLD V27 - Signed release with notifications
+name: TMNZ GAME CALLER GOLD V27.1 - Ring test
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27.zip
+      - TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27_1.zip
       - .github/workflows/build_android.yml
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
           test -x "$SDK_ROOT/build-tools/36.0.0/apksigner"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt2"
       - name: Extract release source
-        run: unzip -q TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27.zip -d android-build
+        run: unzip -q TMNZ_GAME_CALLER_GOLD_RELEASE_SOURCE_V27_1.zip -d android-build
       - name: Configure Firebase Android app
         env:
           TMNZ_FIREBASE_ANDROID_JSON: ${{ secrets.TMNZ_FIREBASE_ANDROID_JSON }}
